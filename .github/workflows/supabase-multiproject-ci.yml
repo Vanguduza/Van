@@ -106,3 +106,63 @@ jobs:
           name: supabase-arm64-auth-rest
           path: ${{ runner.temp }}/supabase-evidence/
           if-no-files-found: error
+
+  shared-service-candidates:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      REALTIME_SOURCE_SHA: c8b27c7a37a5c60fee5b5a11632231d8e2c0a8c9
+      REALTIME_ARM64_BASE: supabase/realtime@sha256:3ffe20e5d54782b1f34514d04f9c62d9bc95340d2cf6e69548d25df364b0bf69
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Prepare pinned Realtime source
+        run: |
+          test "$(uname -m)" = aarch64
+          work="$RUNNER_TEMP/shared-supabase"
+          mkdir -p "$work/realtime" "$work/evidence"
+          upstream="https://raw.githubusercontent.com/supabase/realtime/$REALTIME_SOURCE_SHA"
+          curl --fail --silent --show-error --location --proto '=https' \
+            "$upstream/lib/realtime/tenants/replication_connection.ex" -o "$work/replication_connection.ex"
+          curl --fail --silent --show-error --location --proto '=https' \
+            "$upstream/priv/repo/tenant_db_dump_17.sql" -o "$work/tenant_db_dump_17.sql"
+          printf '%s  %s\n' 1c03ab307e3df0799040e839cf696a9e316a2c432c42c85a2135b57764ba2efe \
+            "$work/tenant_db_dump_17.sql" | sha256sum --check --strict
+          /usr/bin/python3 "$SUPABASE_SOURCE/tools/patch_realtime.py" \
+            --source "$work/replication_connection.ex" --out "$work/realtime/replication_connection.ex"
+          chmod a+r "$work/realtime/replication_connection.ex"
+          cp "$SUPABASE_SOURCE/realtime-image/compile_patch.exs" "$work/realtime/"
+          sed "s|^FROM supabase/realtime@sha256:.*$|FROM $REALTIME_ARM64_BASE|" \
+            "$SUPABASE_SOURCE/realtime-image/Dockerfile" > "$work/realtime/Dockerfile"
+
+      - name: Check the complete Compose and systemd candidate models
+        run: |
+          work="$RUNNER_TEMP/shared-supabase"
+          source_sha=$(git rev-parse HEAD)
+          /usr/bin/python3 "$SUPABASE_SOURCE/tests/check_management_compose.py" \
+            --repo "$PWD" --donor-ref "$source_sha" --upstream-schema "$work/tenant_db_dump_17.sql" \
+            --report "$work/evidence/compose-model.json"
+          /usr/bin/python3 "$SUPABASE_SOURCE/tests/check_lifecycle.py" \
+            --repo "$PWD" --donor-ref "$source_sha" --report "$work/evidence/lifecycle-model.json"
+          printf '%s\n' "$source_sha" > "$work/evidence/source-commit.txt"
+
+      - name: Build native ARM64 Realtime and admin images
+        run: |
+          work="$RUNNER_TEMP/shared-supabase"
+          docker build --network none --platform linux/arm64 --tag supabase-ci-realtime "$work/realtime"
+          docker build --platform linux/arm64 --tag supabase-ci-admin "$SUPABASE_SOURCE/admin"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --entrypoint cat supabase-ci-realtime /app/dial-realtime-slot-patch.json \
+            > "$work/evidence/realtime-module.json"
+          docker image inspect --format '{{.Architecture}} {{.Id}}' \
+            supabase-ci-realtime supabase-ci-admin > "$work/evidence/images.txt"
+          test "$(grep -c '^arm64 sha256:' "$work/evidence/images.txt")" = 2
+
+      - name: Upload shared service qualification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-arm64-shared-service-candidates
+          path: ${{ runner.temp }}/shared-supabase/evidence/
+          if-no-files-found: error
