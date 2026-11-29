@@ -1,0 +1,108 @@
+name: Supabase multi-project qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/supabase-multiproject-ci.yml'
+      - 'deploy/van-trading-core/supabase/**'
+
+permissions:
+  contents: read
+
+env:
+  SUPABASE_SOURCE: deploy/van-trading-core/supabase/multiproject
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run multi-project source tests
+        run: |
+          /usr/bin/python3 -m unittest discover -s "$SUPABASE_SOURCE/tests" -v
+          node --test "$SUPABASE_SOURCE/admin/admission.test.mjs"
+
+  arm64-auth-rest:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      # Image digests observed on van-trading-core.
+      POSTGRES_IMAGE: supabase/postgres@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
+      AUTH_IMAGE: supabase/gotrue@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b
+      REST_IMAGE: postgrest/postgrest@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build the disposable native fixture
+        shell: bash
+        run: |
+          test "$(uname -m)" = aarch64
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+          mkdir -p "$build_dir/source/tests"
+          cp -r "$SUPABASE_SOURCE/tools" "$SUPABASE_SOURCE/projects.rehearsal.json" "$build_dir/source/"
+          cp "$SUPABASE_SOURCE/tests/rehearse_native.py" "$build_dir/source/tests/"
+          cat > "$build_dir/Dockerfile" <<'DOCKERFILE'
+          ARG POSTGRES_IMAGE
+          ARG AUTH_IMAGE
+          ARG REST_IMAGE
+          FROM ${AUTH_IMAGE} AS gotrue
+          FROM ${REST_IMAGE} AS postgrest
+          FROM ${POSTGRES_IMAGE}
+          USER root
+          RUN apk add --no-cache python3 nginx
+          COPY --from=gotrue /usr/local/bin/auth /fixture-bin/auth
+          COPY --from=gotrue /usr/local/etc/auth/migrations /fixture-bin/migrations
+          COPY --from=postgrest /usr/bin/postgrest /fixture-bin/postgrest
+          COPY --from=postgrest /usr/lib/aarch64-linux-gnu/ /usr/lib/aarch64-linux-gnu/
+          COPY --from=postgrest /usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 /lib/ld-linux-aarch64.so.1
+          COPY source /fixture-source
+          RUN chmod -R a+rX /fixture-source /fixture-bin
+          USER 100:101
+          ENTRYPOINT ["/usr/bin/python3", "/fixture-source/tests/rehearse_native.py"]
+          DOCKERFILE
+          docker build --platform linux/arm64 \
+            --build-arg POSTGRES_IMAGE --build-arg AUTH_IMAGE --build-arg REST_IMAGE \
+            --tag supabase-ci-fixture "$build_dir"
+
+      - name: Test Auth and REST isolation with no network
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/supabase-evidence"
+          mkdir "$evidence"
+          git rev-parse HEAD > "$evidence/source-commit.txt"
+          printf '%s\n' "$POSTGRES_IMAGE" "$AUTH_IMAGE" "$REST_IMAGE" > "$evidence/images.txt"
+          sudo chown 100:101 "$evidence"
+          docker run --rm --network none --memory 768m --cpus 1 --pids-limit 256 \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=384m,mode=1777 \
+            --mount "type=bind,src=$evidence,dst=/output" supabase-ci-fixture \
+            --pg-bin /nix/var/nix/profiles/default/bin --pg-lib /tmp/emptylib \
+            --auth-bin /fixture-bin/auth --rest-bin /fixture-bin/postgrest \
+            --report /output/native-result.json
+          sudo chmod a+r "$evidence/native-result.json"
+          python3 - "$evidence/native-result.json" <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              result = json.load(source)
+          if (result["state"] != "PASS" or result["check_count"] != 101
+                  or result["runtime_architecture"] != "aarch64"
+                  or not result["cleanup_completed"] or result["production_changes"]):
+              raise SystemExit("Native rehearsal evidence did not meet the fixture contract")
+          PYTHON
+
+      - name: Upload native rehearsal evidence
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-arm64-auth-rest
+          path: ${{ runner.temp }}/supabase-evidence/
+          if-no-files-found: error
