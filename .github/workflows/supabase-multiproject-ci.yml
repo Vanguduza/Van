@@ -241,6 +241,47 @@ jobs:
           assert "temporary_replication_slots_released_on_stop" in result["checks"]
           PYTHON
 
+      - name: Rehearse shared Edge on the current ARM64 runtime
+        env:
+          EDGE_IMAGE: supabase/edge-runtime@sha256:6b850a2ccf0bf50ecac9accff8098095cd191c389c2a53c59b857aa0f53a8343
+        run: |
+          work="$RUNNER_TEMP/shared-supabase"
+          edge="$work/edge-runtime"
+          mkdir -p "$edge"
+          cp -r "$SUPABASE_SOURCE/edge" "$edge/source-edge"
+          npm --prefix "$edge/source-edge/main" ci --ignore-scripts --no-audit --no-fund
+          npm --prefix "$edge/source-edge/main" run build
+          cat > "$edge/Dockerfile" <<'DOCKERFILE'
+          ARG EDGE_IMAGE
+          FROM ${EDGE_IMAGE} AS edge
+          USER root
+          RUN cp "$(command -v edge-runtime)" /tmp/edge-native
+          FROM supabase-ci-realtime-test
+          USER root
+          COPY --from=edge /tmp/edge-native /fixture-bin/edge-runtime
+          COPY source-edge/main/dist /fixture-edge-main
+          COPY source-edge/main/index.ts source-edge/main/package-lock.json /fixture-source/edge/main/
+          ENV DIAL_REHEARSAL_EDGE_MAIN=/fixture-edge-main \
+              DIAL_REHEARSAL_EDGE_BIN=/fixture-edge-run/edge-runtime
+          USER 65534:65534
+          ENTRYPOINT ["/bin/sh", "-ec", "cp /fixture-bin/edge-runtime /fixture-edge-run/edge-runtime; exec /usr/bin/python3 /fixture-source/tests/rehearse_edge.py \"$@\"", "edge-ci"]
+          DOCKERFILE
+          docker build --network none --platform linux/arm64 --build-arg EDGE_IMAGE \
+            --tag supabase-ci-edge-test "$edge"
+          output="$work/edge-results"
+          mkdir "$output"
+          sudo chown 65534:65534 "$output"
+          docker run --rm --network none --memory 1g --cpus 2 --pids-limit 512 \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
+            --tmpfs /fixture-edge-run:rw,nosuid,nodev,exec,size=512m,uid=65534,gid=65534,mode=0700 \
+            --mount "type=bind,src=$output,dst=/output" supabase-ci-edge-test \
+            --pg-bin /nix/var/nix/profiles/default/bin --pg-lib /tmp/emptylib \
+            --auth-bin /fixture-bin/auth --rest-bin /fixture-bin/postgrest \
+            --report /output/edge-result.json
+          sudo install -m 644 "$output/edge-result.json" "$work/evidence/edge-result.json"
+          printf '%s\n' "$EDGE_IMAGE" > "$work/evidence/edge-image.txt"
+
       - name: Upload shared service qualification evidence
         uses: actions/upload-artifact@v4
         with:
