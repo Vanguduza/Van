@@ -147,6 +147,9 @@ jobs:
           /usr/bin/python3 "$SUPABASE_SOURCE/tests/check_management_compose.py" \
             --repo "$PWD" --donor-ref "$source_sha" --upstream-schema "$work/tenant_db_dump_17.sql" \
             --report "$work/evidence/compose-model.json"
+          /usr/bin/python3 "$SUPABASE_SOURCE/tests/check_management_compose.py" \
+            --repo "$PWD" --donor-ref "$source_sha" --upstream-schema "$work/tenant_db_dump_17.sql" \
+            --target-platform linux/arm64 --report "$work/evidence/compose-arm64-model.json"
           /usr/bin/python3 "$SUPABASE_SOURCE/tests/check_lifecycle.py" \
             --repo "$PWD" --donor-ref "$source_sha" --report "$work/evidence/lifecycle-model.json"
           printf '%s\n' "$source_sha" > "$work/evidence/source-commit.txt"

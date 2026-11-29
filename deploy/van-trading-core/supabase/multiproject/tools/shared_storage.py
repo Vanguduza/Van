@@ -213,10 +213,11 @@ def gateway(p: dict, anon: str, service: str, upstream='storage:5000', *, preser
     return text.replace(old,block)
 
 
-def overlay() -> str:
+def overlay(*,target_platform='linux/amd64') -> str:
+    image=b.target_image(target_platform,'storage',STORAGE_IMAGE)
     return '\n'.join(['# STAGED: replaces configuration of EXISTING storage service only.',
         '# Preserve original VAN tenant/object path before activating multi-tenant mode.',
-        'services:','  storage:',f'    image: {STORAGE_IMAGE}',
+        'services:','  storage:',f'    image: {image}',
         '    env_file: ["/etc/dial-supabase/shared-storage/storage.env"]',
         '    environment:',
         '      MULTI_TENANT: "true"',
@@ -231,7 +232,7 @@ def overlay() -> str:
 
 def compile_bundle(projects: list[dict], credentials: dict, shared: dict,
                    cidrs: list[str], *, object_bucket: str, object_path: str,
-                   preserved_tenants: dict[str,str]) -> dict[str,str]:
+                   preserved_tenants: dict[str,str], target_platform='linux/amd64') -> dict[str,str]:
     """Private staged inputs only. Preserve legacy native IDs explicitly.
 
     This does not discover or attest existing VAN state. It has no network,
@@ -249,7 +250,7 @@ def compile_bundle(projects: list[dict], credentials: dict, shared: dict,
     native={p['project_uuid']:native_id(preserved_tenants.get(p['project_uuid'],tenant_id(p))) for p in projects}
     if len(set(native.values()))!=len(native):raise ValueError('STORAGE_NATIVE_TENANT_COLLISION')
     env=environment(shared,object_path,object_bucket=object_bucket,preserved_tenants=native.values())
-    outputs={'shared-storage.env':storage_env_text(env),'shared-storage.overlay.yml':overlay(),
+    outputs={'shared-storage.env':storage_env_text(env),'shared-storage.overlay.yml':overlay(target_platform=target_platform),
         'control-role.sql':control_roles_sql(shared['control_password']),
         'control-database.sql':control_database_sql()}
     for p in projects:
@@ -274,7 +275,7 @@ def compile_bundle(projects: list[dict], credentials: dict, shared: dict,
     outputs['storage-activate.sql']=activation_sql(projects,expected)
     outputs['shared-storage-candidate.json']=json.dumps({
         'schema_version':1,'kind':'SHARED_STORAGE_PRIVATE_CANDIDATE_NOT_DEPLOYED',
-        'storage_source_commit':STORAGE_REF,'postgres_instances_added':0,'storage_services_added':0,
+        'storage_source_commit':STORAGE_REF if target_platform=='linux/amd64' else None,'postgres_instances_added':0,'storage_services_added':0,
         'project_native_tenants':native,'preserved_object_bucket':object_bucket,
         'preserved_object_path':object_path,'files':{n:hashlib.sha256(c.encode()).hexdigest() for n,c in outputs.items()},
         'production_deploy_authorized':False},indent=2,sort_keys=True)+'\n'
@@ -360,6 +361,7 @@ def main(argv=None) -> int:
     parser.add_argument('--private-input',type=pathlib.Path,required=True)
     parser.add_argument('--client-cidr',action='append',required=True)
     parser.add_argument('--out',type=pathlib.Path,required=True)
+    parser.add_argument('--target-platform',choices=b.TARGET_PLATFORMS,default='linux/amd64')
     args=parser.parse_args(argv)
     try:
         projects,_=b.render.load_manifest(args.manifest)
@@ -367,7 +369,7 @@ def main(argv=None) -> int:
         if not isinstance(value,dict) or set(value)!={'credentials','shared','object_bucket','object_path','preserved_tenants'}:
             raise ValueError('STORAGE_PRIVATE_INPUT_FIELDS_INVALID')
         outputs=compile_bundle(projects,value['credentials'],value['shared'],args.client_cidr,
-            object_bucket=value['object_bucket'],object_path=value['object_path'],preserved_tenants=value['preserved_tenants'])
+            object_bucket=value['object_bucket'],object_path=value['object_path'],preserved_tenants=value['preserved_tenants'],target_platform=args.target_platform)
         b.render.write_bundle(args.out,outputs)
         print(json.dumps({'state':'PRIVATE_STORAGE_CANDIDATE_WRITTEN_NOT_DEPLOYED',
             'project_count':len(projects),'candidate_sha256':hashlib.sha256(outputs['shared-storage-candidate.json'].encode()).hexdigest()}))

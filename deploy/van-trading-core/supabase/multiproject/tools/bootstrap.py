@@ -217,11 +217,29 @@ def gateway(p: dict, anon: str, service: str) -> str:
         f'map $http_authorization ${var}_authorization {{ "" "Bearer ${var}_key"; default $http_authorization; }}',
         base])
 
-def compose(projects: list[dict]) -> str:
+TARGET_PLATFORMS = ('linux/amd64', 'linux/arm64')
+ARM64_IMAGES = {
+    'auth': 'supabase/gotrue@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b',
+    'rest': 'postgrest/postgrest@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf',
+    'functions': 'supabase/edge-runtime@sha256:6b850a2ccf0bf50ecac9accff8098095cd191c389c2a53c59b857aa0f53a8343',
+    'supavisor': 'supabase/supavisor@sha256:07f1a6098ffc04b80263bca4eb5c3e7bd2e03dfd1fc465aa108d7329000a1a4e',
+    'storage': 'supabase/storage-api@sha256:8526956cb462e9f7d392e9848ec77133b2769982ed614e9753cc687e8e4339a6',
+}
+
+
+def target_image(platform: str, service: str, amd64_image: str) -> str:
+    """Select a pinned candidate image. Selection does not confer admission."""
+    if platform not in TARGET_PLATFORMS:
+        raise ValueError('UNSUPPORTED_SUPABASE_TARGET_PLATFORM')
+    return ARM64_IMAGES[service] if platform == 'linux/arm64' else amd64_image
+
+
+def compose(projects: list[dict], *, target_platform='linux/amd64') -> str:
     lines=['# API/AUTH REHEARSAL CANDIDATE. Not a complete Supabase production release.','services:']
     for p in projects:
         slug=p['slug']; prefix='tenant-'+slug; root='/etc/dial-supabase/projects/'+slug
         for kind,image,cap in [('auth','supabase/gotrue:v2.196.0','256m'),('rest','postgrest/postgrest:v14.17','192m')]:
+            image=target_image(target_platform,kind,image)
             lines += [f'  {prefix}-{kind}:',f'    image: "{image}"','    restart: unless-stopped',
                 '    security_opt: ["no-new-privileges:true"]','    cap_drop: ["ALL"]',
                 f'    mem_limit: {cap}','    pids_limit: 128','    cpus: 0.5',
@@ -235,7 +253,7 @@ def compose(projects: list[dict]) -> str:
             '    depends_on:',f'      - {prefix}-auth',f'      - {prefix}-rest']
     return '\n'.join(lines)+'\n'
 
-def bundle(projects: list[dict], cidrs: list[str]) -> dict[str,str]:
+def bundle(projects: list[dict], cidrs: list[str], *, target_platform='linux/amd64') -> dict[str,str]:
     artifacts={}; metadata=[]
     for p in projects:
         s=new_secrets(); anon=token(p,s['jwt'],'anon'); service=token(p,s['jwt'],'service_role'); slug=p['slug']
@@ -250,7 +268,7 @@ def bundle(projects: list[dict], cidrs: list[str]) -> dict[str,str]:
     fragment,expected=hba(projects,cidrs)
     artifacts['00-hba-prefix.conf']=fragment
     artifacts['04-activate-after-hba.sql']=activate_sql(projects,expected)
-    artifacts['projects.api-auth.overlay.yml']=compose(projects)
+    artifacts['projects.api-auth.overlay.yml']=compose(projects,target_platform=target_platform)
     artifacts['private-bundle-receipt.json']=json.dumps({'schema_version':1,
         'state':'PRIVATE_REHEARSAL_CANDIDATE','production_deploy_authorized':False,
         'projects':metadata,'rea_required':False,
@@ -262,10 +280,11 @@ def main(argv=None) -> int:
     parser.add_argument('--manifest',type=pathlib.Path,required=True)
     parser.add_argument('--client-cidr',action='append',required=True)
     parser.add_argument('--out',type=pathlib.Path,required=True)
+    parser.add_argument('--target-platform',choices=TARGET_PLATFORMS,default='linux/amd64')
     a=parser.parse_args(argv)
     try:
         projects,_=render.load_manifest(a.manifest)
-        render.write_bundle(a.out,bundle(projects,a.client_cidr))
+        render.write_bundle(a.out,bundle(projects,a.client_cidr,target_platform=a.target_platform))
         print('PRIVATE_BUNDLE_CREATED__NOT_DEPLOYED')
         return 0
     except (ValueError,TypeError,OSError,KeyError):

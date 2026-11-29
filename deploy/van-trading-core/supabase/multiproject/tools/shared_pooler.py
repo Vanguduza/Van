@@ -140,9 +140,10 @@ def environment(s,*,registry_host,registry_port,registry_database,registry_user)
         'JWT_CLAIM_VALIDATORS':'{"iss":"dial-supabase-pooler","role":"pooler_admin"}'}
 
 
-def overlay():
+def overlay(*,target_platform='linux/amd64'):
+    image=b.target_image(target_platform,'supavisor','supabase/supavisor@'+AMD64_IMAGE)
     return '\n'.join(['# Source candidate: preserve original registry and vault; never reseed default tenant.',
-        'services:','  supavisor:',f'    image: supabase/supavisor@{AMD64_IMAGE}',
+        'services:','  supavisor:',f'    image: {image}',
         '    mem_limit: 256m','    cpus: 0.5','    pids_limit: 128',
         '    security_opt: ["no-new-privileges:true"]',
         '    env_file: ["/etc/dial-supabase/pooler/registry.env"]',
@@ -166,7 +167,7 @@ def safe_readback(p,value):
         'native_management_response_redacted':True,'production_qualified':False}
 
 
-def compile_bundle(projects,private):
+def compile_bundle(projects,private,*,target_platform='linux/amd64'):
     """Existing-registry candidate only. No HTTP/SQL execution or reseeding.
 
     Supavisor's native PUT is an UPSERT. A protected original-owner lease,
@@ -182,7 +183,7 @@ def compile_bundle(projects,private):
     passwords=[s['registry_password']]+[s['projects'][x][k] for x in ids for k in ('pool','admin')]
     if len(set(passwords))!=len(passwords):raise ValueError('POOLER_DATABASE_CREDENTIAL_REUSE')
     env=environment(s,registry_host=identity['host'],registry_port=identity['port'],registry_database=identity['database'],registry_user=identity['user'])
-    outputs={'registry.env':st.storage_env_text(env),'pooler.overlay.yml':overlay()}
+    outputs={'registry.env':st.storage_env_text(env),'pooler.overlay.yml':overlay(target_platform=target_platform)}
     # Compose environment entries take precedence over env_file; bind the
     # ORIGINAL registry and Vault via exact private compose interpolation.
     outputs['pooler.compose.env']=st.storage_env_text({'DIAL_POOLER_'+k:env[k] for k in ('DATABASE_URL','VAULT_ENC_KEY','API_JWT_SECRET','METRICS_JWT_SECRET','SECRET_KEY_BASE')})
@@ -196,7 +197,7 @@ def compile_bundle(projects,private):
         outputs[slug+'.tenant-request.private.json']=json.dumps({'method':'PUT','path':'/api/tenants/'+tenant_id(p),'body':body,
             'native_operation_semantics':'UPSERT','requires_absent_readback':True,
             'requires_original_owner_exclusive_lease':True,'unknown_outcome_replay_forbidden':True,'executed':False},sort_keys=True,indent=2)+'\n'
-    outputs['pooler-candidate.json']=json.dumps({'kind':'EXISTING_SHARED_SUPAVISOR_CANDIDATE','source':SOURCE_COMMIT,
+    outputs['pooler-candidate.json']=json.dumps({'kind':'EXISTING_SHARED_SUPAVISOR_CANDIDATE','source':SOURCE_COMMIT if target_platform=='linux/amd64' else None,
         'registry_database':identity['database'],'registry_user':identity['user'],'new_registry_databases':0,
         'postgres_servers_added':0,'pooler_services_added':0,'production_deployed':False,
         'files':{n:hashlib.sha256(v.encode()).hexdigest() for n,v in outputs.items()}},sort_keys=True,indent=2)+'\n'

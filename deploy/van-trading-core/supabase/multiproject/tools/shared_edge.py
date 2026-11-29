@@ -161,10 +161,20 @@ def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functio
     return text.replace(marker,'\n'.join(lines),1)
 
 
-def overlay():
+def overlay(*, target_platform='linux/amd64', donor_idle_timeout_ms=None):
+    image=b.target_image(target_platform,'functions','supabase/edge-runtime@'+AMD64_IMAGE_DIGEST)
+    memory=['    mem_limit: 512m']
+    timeout=11000
+    if target_platform=='linux/arm64':
+        if type(donor_idle_timeout_ms) is not int or not 1<=donor_idle_timeout_ms<=2147483647:
+            raise ValueError('EDGE_OBSERVED_IDLE_TIMEOUT_REQUIRED')
+        memory=[]  # Inherit the memory limit from the donor Compose service.
+        timeout=donor_idle_timeout_ms
+    elif donor_idle_timeout_ms is not None:
+        raise ValueError('EDGE_DONOR_TIMEOUT_REQUIRES_ARM64_PROFILE')
     return '\n'.join(['# Candidate only: preserve original functions by explicit registration before rollout.',
-        'services:','  functions:',f'    image: supabase/edge-runtime@{AMD64_IMAGE_DIGEST}',
-        '    mem_limit: 512m','    cpus: 1.0','    pids_limit: 128',
+        'services:','  functions:',f'    image: {image}',
+        *memory,'    cpus: 1.0','    pids_limit: 128',
         '    security_opt: ["no-new-privileges:true"]','    cap_drop: ["ALL"]',
         '    environment:',
         '      DIAL_EDGE_REGISTRY: /etc/dial-supabase/edge/registry.json',
@@ -172,22 +182,23 @@ def overlay():
         *['      '+k+': ""' for k in ('JWT_SECRET','SUPABASE_JWKS','SUPABASE_URL','SUPABASE_PUBLIC_URL','SUPABASE_ANON_KEY','SUPABASE_SERVICE_ROLE_KEY','SUPABASE_PUBLISHABLE_KEYS','SUPABASE_SECRET_KEYS','SUPABASE_DB_URL','VERIFY_JWT')],
         '    volumes:','      - /etc/dial-supabase/edge/registry.json:/etc/dial-supabase/edge/registry.json:ro',
         '      - /opt/dial-supabase/edge/main:/home/deno/dial-main:ro',
-        '    command: ["start", "--main-service", "/home/deno/dial-main", "--policy", "per_worker", "--max-parallelism", "4", "--request-wait-timeout", "2000", "--user-worker-request-idle-timeout", "11000", "--request-read-timeout", "5000"]',''])
+        f'    command: ["start", "--main-service", "/home/deno/dial-main", "--policy", "per_worker", "--max-parallelism", "4", "--request-wait-timeout", "2000", "--user-worker-request-idle-timeout", "{timeout}", "--request-read-timeout", "5000"]',''])
 
 
-def compile_bundle(projects,private,base_gateways=None):
+def compile_bundle(projects,private,base_gateways=None,*,target_platform='linux/amd64',donor_idle_timeout_ms=None):
     required={'credentials','shared','functions','api_endpoints','allowed_origins','worker_root'}
     if not isinstance(private,dict) or set(private)!=required:raise ValueError('EDGE_PRIVATE_INPUT_FIELDS_INVALID')
     config=registry(projects,**private)
     raw=canonical(config)+'\n';digest=hashlib.sha256(raw.encode()).hexdigest()
-    outputs={'registry.json':raw,'shared-edge.overlay.yml':overlay(),
+    outputs={'registry.json':raw,'shared-edge.overlay.yml':overlay(target_platform=target_platform,donor_idle_timeout_ms=donor_idle_timeout_ms),
         'shared-edge.compose.env':'DIAL_EDGE_REGISTRY_SHA256='+digest+'\n'}
     for p in st.validate_projects(projects):
         pid=p['project_uuid']
         outputs[p['slug']+'.nginx.conf']=gateway(p,private['credentials'][pid],private['shared']['gateway_keys'][pid],private['api_endpoints'][pid],None if base_gateways is None else base_gateways[pid])
     outputs['edge-candidate.json']=json.dumps({'kind':'EDGE_PRIVATE_CANDIDATE_NOT_DEPLOYED','registry_sha256':digest,
         'project_uuids':[p['project_uuid'] for p in projects],'edge_runtime_services_added':0,'postgres_servers_added':0,
-        'production_deploy_authorized':False,'upstream_version':VERSION,'upstream_source_commit':SOURCE_COMMIT,
+        'production_deploy_authorized':False,'upstream_version':VERSION if target_platform=='linux/amd64' else '1.77.9',
+        'upstream_source_commit':SOURCE_COMMIT if target_platform=='linux/amd64' else None,
         'files':{n:hashlib.sha256(t.encode()).hexdigest() for n,t in outputs.items()}},indent=2,sort_keys=True)+'\n'
     return outputs
 
@@ -197,10 +208,12 @@ def main(argv=None):
     parser.add_argument('--manifest',type=pathlib.Path,required=True)
     parser.add_argument('--private-input',type=pathlib.Path,required=True)
     parser.add_argument('--out',type=pathlib.Path,required=True)
+    parser.add_argument('--target-platform',choices=b.TARGET_PLATFORMS,default='linux/amd64')
+    parser.add_argument('--donor-idle-timeout-ms',type=int)
     a=parser.parse_args(argv)
     try:
         projects,_=b.render.load_manifest(a.manifest);private=recovery.load_private_json(a.private_input)
-        out=compile_bundle(projects,private);b.render.write_bundle(a.out,out)
+        out=compile_bundle(projects,private,target_platform=a.target_platform,donor_idle_timeout_ms=a.donor_idle_timeout_ms);b.render.write_bundle(a.out,out)
         print('PRIVATE_EDGE_CANDIDATE_WRITTEN_NOT_DEPLOYED')
         return 0
     except (ValueError,KeyError,TypeError,OSError):

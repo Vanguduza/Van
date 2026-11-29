@@ -29,13 +29,16 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--repo',type=pathlib.Path,required=True);p.add_argument('--donor-ref',required=True)
     p.add_argument('--upstream-schema',type=pathlib.Path,required=True);p.add_argument('--report',type=pathlib.Path,required=True)
+    p.add_argument('--target-platform',choices=b.TARGET_PLATFORMS,default='linux/amd64')
     a=p.parse_args()
+    arm64=a.target_platform=='linux/arm64'
+    edge_idle_timeout=42000
     if not re.fullmatch('[a-f0-9]{40}',a.donor_ref) or not a.report.is_absolute() or a.report.exists():raise ValueError('EXACT_SOURCE_NEW_REPORT_REQUIRED')
     projects=b.render.validate(json.loads((BASE/'projects.rehearsal.json').read_text()))
-    core=b.bundle(projects,['127.0.0.1/32']);credentials={}
+    core=b.bundle(projects,['127.0.0.1/32'],target_platform=a.target_platform);credentials={}
     for item in projects:
         c=json.loads(core[item['slug']+'.credentials.json']);credentials[item['project_uuid']]={k:c[k] for k in ('project_uuid','jwt_secret','anon_key','service_role_key')}
-    ss=st.new_secrets(projects);storage=st.compile_bundle(projects,credentials,ss,['127.0.0.1/32'],object_bucket='original-bucket',object_path='/var/lib/storage',preserved_tenants={projects[0]['project_uuid']:'original-storage'})
+    ss=st.new_secrets(projects);storage=st.compile_bundle(projects,credentials,ss,['127.0.0.1/32'],object_bucket='original-bucket',object_path='/var/lib/storage',preserved_tenants={projects[0]['project_uuid']:'original-storage'},target_platform=a.target_platform)
     rs=rt.new_secrets(projects);rt_image='registry.invalid/dial/realtime-placeholder@sha256:'+'1'*64
     realtime=rt.compile_bundle(projects,credentials,rs,['127.0.0.1/32'],a.upstream_schema.read_text(),patched_image=rt_image,
         preserved_tenants={projects[0]['project_uuid']:'realtime-dev'},published_tables={x['project_uuid']:[('public','notes')] for x in projects},
@@ -45,11 +48,12 @@ def main():
         'functions':{x['project_uuid']:[{'name':'identity','source':'Deno.serve(()=>Response.json({ok:true}));','auth':'user','env':{},'net_allow':[],'memory_mb':64,'timeout_ms':2000,'cpu_ms':250,'allow_service_role':False}] for x in projects},
         'api_endpoints':{x['project_uuid']:'http://tenant-'+x['slug']+'-api:8080' for x in projects},
         'allowed_origins':{x['project_uuid']:['https://'+x['hostname']] for x in projects},'worker_root':'/home/deno/private-workers'}
-    functions=edge.compile_bundle(projects,edge_private,{x['project_uuid']:realtime[x['slug']+'.nginx.conf'] for x in projects})
+    functions=edge.compile_bundle(projects,edge_private,{x['project_uuid']:realtime[x['slug']+'.nginx.conf'] for x in projects},
+        target_platform=a.target_platform,donor_idle_timeout_ms=edge_idle_timeout if arm64 else None)
     ps=pool.new_secrets(projects)
     pooler=pool.compile_bundle(projects,{'shared':ps,'registry_identity':{'host':'db','port':5432,'database':'_supabase','user':'supabase_admin'},
         'database_host':'db','database_port':5432,'client_cidrs':['127.0.0.1/32'],'enforce_ssl':True,
-        'upstream_tls_ca':'-----BEGIN CERTIFICATE-----\nFIXTURE_NOT_A_TRUSTED_TLS_CERT\n-----END CERTIFICATE-----'})
+        'upstream_tls_ca':'-----BEGIN CERTIFICATE-----\nFIXTURE_NOT_A_TRUSTED_TLS_CERT\n-----END CERTIFICATE-----'},target_platform=a.target_platform)
     crypto=secrets.token_urlsafe(48)
     control=admin.compile_bundle(projects,{'passwords':{x['project_uuid']:ps['projects'][x['project_uuid']]['admin'] for x in projects},
         'origin':'https://admin.example.invalid','meta_url':'http://meta:8080','studio_url':'http://studio:3000',
@@ -89,7 +93,14 @@ def main():
             result=subprocess.run(command+['config','--format','json'],capture_output=True,text=True,timeout=20)
             if result.returncode:raise ValueError('FULL_MODEL_PARSE_FAILED')
             return json.loads(result.stdout)
-        old=config(['base.yml','override.yml'])['services'];new=config(['base.yml','override.yml',*overlays])['services']
+        baseline=['base.yml','override.yml']
+        if arm64:
+            # Model an existing non-default Edge memory budget and idle timeout.
+            (w/'donor-edge-resources.yml').write_text(json.dumps({'services':{'functions':{
+                'mem_limit':'768m','command':['start','--user-worker-request-idle-timeout',str(edge_idle_timeout)]
+            }}}))
+            baseline.append('donor-edge-resources.yml')
+        old=config(baseline)['services'];new=config([*baseline,*overlays])['services']
         expected={'tenant-'+x['slug']+'-'+kind for x in projects for kind in ('auth','rest','api')}|{'project-admin'}
         gateway=lambda x:functions[x['slug']+'.nginx.conf']
         checks={
@@ -116,12 +127,23 @@ def main():
             'admin_gateway_nonroot_readonly_candidate':new['project-admin'].get('user')=='1000:1000' and new['project-admin'].get('read_only') is True,
             'admin_gateway_source_image_not_claimed_built':new['project-admin']['image']==admin_image,
             'realtime_derivative_image_not_claimed_built':new['realtime']['image']==rt_image,
-            'supavisor_and_edge_exact_tested_amd64_digests':new['supavisor']['image'].endswith(pool.AMD64_IMAGE) and new['functions']['image'].endswith(edge.AMD64_IMAGE_DIGEST),
             'new_component_limits_present':all(new[k].get('mem_limit') and new[k].get('pids_limit') for k in ('project-admin','supavisor','functions','realtime')),
             'existing_registry_compiler_creates_no_database':'CREATE DATABASE' not in '\n'.join(pooler.values()),
         }
+        if arm64:
+            idle_flag='--user-worker-request-idle-timeout'
+            command=new['functions']['command']
+            checks.update({
+                'exact_arm64_shared_images':all(new[k]['image']==b.ARM64_IMAGES[k] for k in ('functions','supavisor','storage')),
+                'exact_arm64_project_auth_and_rest_images':all(
+                    new['tenant-'+x['slug']+'-'+kind]['image']==b.ARM64_IMAGES[kind] for x in projects for kind in ('auth','rest')),
+                'original_edge_memory_limit_retained':bool(old['functions'].get('mem_limit')) and new['functions']['mem_limit']==old['functions']['mem_limit'],
+                'original_edge_idle_timeout_retained':command.count(idle_flag)==1 and command[command.index(idle_flag)+1]==str(edge_idle_timeout),
+            })
+        else:
+            checks['supavisor_and_edge_exact_tested_amd64_digests']=new['supavisor']['image'].endswith(pool.AMD64_IMAGE) and new['functions']['image'].endswith(edge.AMD64_IMAGE_DIGEST)
         result={'state':'PASS' if all(checks.values()) else 'FAIL','check_count':len(checks),'checks':checks,'donor_ref':a.donor_ref,
-            'service_count':len(new),'docker_daemon_used':False,'containers_started':False,'simultaneous_native_runtime_test':False,
+            'service_count':len(new),'target_platform':a.target_platform,'docker_daemon_used':False,'containers_started':False,'simultaneous_native_runtime_test':False,
             'production_deployed':False,'placeholder_images_unbuilt':True,'admin_port_bindings':{k:new[k].get('ports',[]) for k in ('project-admin','studio','meta')},
             'source_sha256':{str(f.relative_to(BASE)):hashlib.sha256(f.read_bytes()).hexdigest() for f in [BASE/'tools'/n for n in ('bootstrap.py','shared_storage.py','shared_realtime.py','shared_edge.py','shared_pooler.py','shared_admin.py')]+[pathlib.Path(__file__)]}}
         fd=os.open(a.report,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
