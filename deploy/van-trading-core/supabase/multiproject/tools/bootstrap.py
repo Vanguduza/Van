@@ -21,6 +21,15 @@ from urllib.parse import quote
 import render
 
 API_ROLES = ('anon', 'authenticated', 'service_role')
+DEFAULT_API_KEY_DAYS = 30
+MIN_EXTENDED_ANON_DAYS = 365
+MAX_EXTENDED_ANON_DAYS = 1825
+
+
+def public_anon_days_checked(days: int) -> int:
+    if type(days) is not int or (days != DEFAULT_API_KEY_DAYS and not MIN_EXTENDED_ANON_DAYS <= days <= MAX_EXTENDED_ANON_DAYS):
+        raise ValueError('PUBLIC_ANON_LIFETIME_OUTSIDE_RELEASE_POLICY')
+    return days
 
 def lit(value: str) -> str:
     if '\0' in value: raise ValueError('NUL_IN_SQL_LITERAL')
@@ -46,14 +55,19 @@ def scram(password: str, salt: bytes | None = None) -> str:
     b64 = lambda b: base64.b64encode(b).decode()
     return f'SCRAM-SHA-256$16384:{b64(salt)}${b64(stored)}:{b64(server)}'
 
-def token(p: dict, secret: str, role: str, now: int | None = None) -> str:
+def token(p: dict, secret: str, role: str, now: int | None = None, *, public_anon_days: int = DEFAULT_API_KEY_DAYS) -> str:
     if role not in API_ROLES: raise ValueError('INVALID_API_ROLE')
     if not isinstance(secret,str) or len(secret.encode()) < 32: raise ValueError('STRONG_SIGNING_SECRET_REQUIRED')
+    days = public_anon_days_checked(public_anon_days)
+    if role != 'anon' and days != DEFAULT_API_KEY_DAYS:
+        raise ValueError('EXTENDED_LIFETIME_PUBLIC_ANON_ONLY')
     now = int(time.time()) if now is None else now
+    if type(now) is not int or not 0 <= now <= 253402300799 - days * 86400:
+        raise ValueError('INVALID_API_KEY_ISSUANCE_TIME')
     enc = lambda obj: base64.urlsafe_b64encode(json.dumps(obj, separators=(',', ':'), sort_keys=True).encode()).decode().rstrip('=')
     body = enc({'alg':'HS256', 'typ':'JWT'}) + '.' + enc({
         'role':role, 'aud':'authenticated', 'iss':'https://' + p['hostname'] + '/auth/v1',
-        'iat':now, 'exp':now + 86400 * 30, 'project_ref':p['project_uuid']})
+        'iat':now, 'exp':now + 86400 * days, 'project_ref':p['project_uuid']})
     signature = base64.urlsafe_b64encode(hmac.digest(secret.encode(), body.encode(), 'sha256')).decode().rstrip('=')
     return body + '.' + signature
 
@@ -253,10 +267,14 @@ def compose(projects: list[dict], *, target_platform='linux/amd64') -> str:
             '    depends_on:',f'      - {prefix}-auth',f'      - {prefix}-rest']
     return '\n'.join(lines)+'\n'
 
-def bundle(projects: list[dict], cidrs: list[str], *, target_platform='linux/amd64') -> dict[str,str]:
+def bundle(projects: list[dict], cidrs: list[str], *, target_platform='linux/amd64', public_anon_days: int = DEFAULT_API_KEY_DAYS) -> dict[str,str]:
+    days=public_anon_days_checked(public_anon_days)
+    if days != DEFAULT_API_KEY_DAYS and len(projects) != 1:
+        raise ValueError('EXTENDED_PUBLIC_ANON_LIFETIME_REQUIRES_SINGLE_PROJECT')
     artifacts={}; metadata=[]
     for p in projects:
-        s=new_secrets(); anon=token(p,s['jwt'],'anon'); service=token(p,s['jwt'],'service_role'); slug=p['slug']
+        issued_at=int(time.time())
+        s=new_secrets(); anon=token(p,s['jwt'],'anon',now=issued_at,public_anon_days=days); service=token(p,s['jwt'],'service_role',now=issued_at); slug=p['slug']
         for name,content in [('01-roles.sql',roles_sql(p,s)),('02-database.sql',database_sql(p)),
             ('03-schema.sql',schema_sql(p)),('05-helpers.sql',helper_sql(p)),
             ('auth.env',env_text(auth_env(p,s))),('rest.env',env_text(rest_env(p,s))),
@@ -264,7 +282,12 @@ def bundle(projects: list[dict], cidrs: list[str], *, target_platform='linux/amd
         artifacts[slug+'.credentials.json']=json.dumps({'project_uuid':p['project_uuid'],
             'database':p['database'],'roles':names(p),'passwords':{k:s[k] for k in ('auth','rest','migrate')},
             'jwt_secret':s['jwt'],'anon_key':anon,'service_role_key':service},sort_keys=True,indent=2)+'\n'
-        metadata.append({'slug':slug,'project_uuid':p['project_uuid'],'database':p['database'],'qualified':False})
+        metadata.append({'slug':slug,'project_uuid':p['project_uuid'],'database':p['database'],'qualified':False,
+            'api_key_lifetime':{'issued_at':issued_at,'public_anon_days':days,
+                'public_anon_expires_at':issued_at+days*86400,
+                'service_role_days':DEFAULT_API_KEY_DAYS,
+                'service_role_expires_at':issued_at+DEFAULT_API_KEY_DAYS*86400,
+                'rotation_verified':False}})
     fragment,expected=hba(projects,cidrs)
     artifacts['00-hba-prefix.conf']=fragment
     artifacts['04-activate-after-hba.sql']=activate_sql(projects,expected)
@@ -281,10 +304,12 @@ def main(argv=None) -> int:
     parser.add_argument('--client-cidr',action='append',required=True)
     parser.add_argument('--out',type=pathlib.Path,required=True)
     parser.add_argument('--target-platform',choices=TARGET_PLATFORMS,default='linux/amd64')
+    parser.add_argument('--public-anon-days',type=int,default=DEFAULT_API_KEY_DAYS,
+        help='Explicit legacy public anon lifetime; 30 by default, 365–1825 for a single planned project. Privileged keys remain 30 days.')
     a=parser.parse_args(argv)
     try:
         projects,_=render.load_manifest(a.manifest)
-        render.write_bundle(a.out,bundle(projects,a.client_cidr,target_platform=a.target_platform))
+        render.write_bundle(a.out,bundle(projects,a.client_cidr,target_platform=a.target_platform,public_anon_days=a.public_anon_days))
         print('PRIVATE_BUNDLE_CREATED__NOT_DEPLOYED')
         return 0
     except (ValueError,TypeError,OSError,KeyError):
