@@ -1,10 +1,4 @@
-# Proposed standalone site block; not installed, imported or activated.
-# Only use after project gateway admission and DNS/HTTPS reachability checks.
+# Proposed only: use the existing automatic HTTPS policy.
 api.nissangtrauto.co.zw {
-    tls {
-        issuer acme {
-            dir https://acme-v02.api.letsencrypt.org/directory
-        }
-    }
     reverse_proxy 127.0.0.1:18083
 }
