@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import rehearse_native as native
 from rehearse_native import Rehearsal,Failure,BASE,port,request,b
 import shared_storage as st
+import key_lifecycle as lifecycle
 
 
 def raw_http(pn,path,method='GET',body=None,headers=None):
@@ -44,9 +45,19 @@ class StorageRehearsal(Rehearsal):
         self.storage_source=pathlib.Path(os.environ.get('DIAL_REHEARSAL_STORAGE_SOURCE',''))
         if not self.storage_node.is_absolute() or not self.storage_node.is_file() or not os.access(self.storage_node,os.X_OK):raise Failure('EXACT_STORAGE_NODE_REQUIRED')
         if not self.storage_source.is_absolute() or not (self.storage_source/'dist/start/server.js').is_file():raise Failure('BUILT_UPSTREAM_STORAGE_REQUIRED')
-        rev=self.run(['git','-C',self.storage_source,'rev-parse','HEAD']).stdout.strip()
-        dirty=self.run(['git','-C',self.storage_source,'status','--porcelain','--untracked-files=no']).stdout.strip()
-        if rev!=st.STORAGE_REF or dirty:raise Failure('PINNED_UNCHANGED_UPSTREAM_STORAGE_REQUIRED')
+        # The original source-based rehearsal remains supported. The ARM64
+        # CI fixture instead consumes the exact donor Storage image, pinned
+        # by its Docker build and independently recorded by CI.
+        self.storage_runtime_image=os.environ.get('DIAL_REHEARSAL_STORAGE_RUNTIME_IMAGE')
+        if self.storage_runtime_image is not None:
+            if self.storage_runtime_image!=b.ARM64_IMAGES['storage'] or self.storage_source!=pathlib.Path('/app') or native.platform.machine()!='aarch64':
+                raise Failure('EXACT_ARM64_STORAGE_RUNTIME_IMAGE_REQUIRED')
+            self.storage_source_commit=None
+        else:
+            rev=self.run(['git','-C',self.storage_source,'rev-parse','HEAD']).stdout.strip()
+            dirty=self.run(['git','-C',self.storage_source,'status','--porcelain','--untracked-files=no']).stdout.strip()
+            if rev!=st.STORAGE_REF or dirty:raise Failure('PINNED_UNCHANGED_UPSTREAM_STORAGE_REQUIRED')
+            self.storage_source_commit=rev
         self.storage_tree_hash=self.tree_hash(self.storage_source/'dist')
         self.storage_lock_hash=hashlib.sha256((self.storage_source/'package-lock.json').read_bytes()).hexdigest()
         for path in (BASE/'tools/shared_storage.py',pathlib.Path(__file__)):
@@ -85,8 +96,8 @@ class StorageRehearsal(Rehearsal):
         proc=self.spawn([self.storage_node,self.storage_source/'dist/start/server.js'],env,'shared-storage',self.storage_source)
         self.wait_http(proc,self.storage_admin_port,'/status')
         self.check('one_actual_multitenant_storage_process_started',proc.poll() is None)
-    def configure_gateways(self):
-        for p in self.projects:
+    def configure_gateways(self,selected=None):
+        for p in self.projects if selected is None else [selected]:
             self.stop_label(p['slug']+'-nginx')
             ep=self.endpoints[p['slug']]
             txt=st.gateway(p,self.keys[p['slug']]['anon'],self.keys[p['slug']]['service_role'],f'127.0.0.1:{self.storage_port}',preserved_tenant_id=self.native_tenants[p['slug']])
@@ -350,16 +361,78 @@ class StorageRehearsal(Rehearsal):
             'preserved_xattrs':True,'neighbor_unchanged':True,'fixture_only':True,
             'consistent_live_database_and_object_backup_qualified':False,'shared_storage_outage_during_restore':True}
 
+    def exercise_service_key_renewal(self):
+        # A native, create-only tenant registration is not repeated. Change
+        # only the service credential through the pinned upstream PATCH API.
+        target=next(p for p in self.projects if p['slug']=='nissan-gtr')
+        neighbor=next(p for p in self.projects if p!=target)
+        slug=target['slug'];other=neighbor['slug']
+        signer=self.secret[slug]['jwt'];old=self.keys[slug]['service_role']
+        new=b.token(target,signer,'service_role')
+        current={'project_uuid':target['project_uuid'],'jwt_secret':signer,
+                 'anon_key':self.keys[slug]['anon'],'service_role_key':old}
+        result=lifecycle.verify_service_renewal(target,current,{**current,'service_role_key':new},
+            minimum_old_remaining_seconds=300,minimum_new_remaining_seconds=7*86400)
+        self.check('storage_renewal_preserves_public_key_and_signer',result['public_key_preserved'] and result['signer_preserved'])
+        tenant=self.native_tenants[slug]
+        # The private admin API returns redacted configuration only. Capture
+        # the entire fixture object tree and unaffected tenant metadata before
+        # the change, never log a registry secret or decrypted credential.
+        code,old_target,_=self.admin('/tenants/'+tenant)
+        self.check('storage_renewal_target_registered',code==200 and isinstance(old_target,dict))
+        code,old_neighbor,_=self.admin('/tenants/'+self.native_tenants[other])
+        self.check('storage_renewal_neighbor_registered',code==200 and isinstance(old_neighbor,dict))
+        old_objects=self.object_snapshot(self.objects)
+        old_shared=self.process_by_label['shared-storage']
+        old_neighbor_gateway=self.process_by_label[other+'-nginx']
+        # Obtain a fresh short-lived signed URL before the gateway change.
+        code,body,_=self.storage(target,'/object/sign/private-fixture/same.txt','POST',{'expiresIn':120})
+        self.check('storage_renewal_signed_url_before_change',code==200 and bool(body.get('signedURL')))
+        signed=body['signedURL']
+        code,_,_=self.admin('/tenants/'+tenant,'PATCH',{'serviceKey':new})
+        self.check('storage_native_service_key_only_patch',code==204)
+        self.keys[slug]['service_role']=new
+        self.configure_gateways(selected=target)
+        self.check('storage_renewal_shared_and_neighbor_processes_preserved',
+            self.process_by_label['shared-storage'] is old_shared and old_shared.poll() is None
+            and self.process_by_label[other+'-nginx'] is old_neighbor_gateway and old_neighbor_gateway.poll() is None)
+        code,data,_=self.storage(target,'/object/authenticated/private-fixture/same.txt',key=new,bearer=new)
+        self.check('storage_renewed_service_key_reads_own_object',code==200 and data==self.payloads[slug])
+        code,_,_=self.storage(target,'/object/authenticated/private-fixture/same.txt',key=old,bearer=new)
+        self.check('storage_old_service_apikey_removed',code==401)
+        code,_,_=self.storage(neighbor,'/object/authenticated/private-fixture/same.txt',key=new,bearer=new)
+        self.check('storage_renewed_key_cannot_cross_project',code not in (200,206))
+        code,data,_=self.storage(target,signed,anonymous=True)
+        self.check('storage_existing_signed_url_survives_renewal',code==200 and data==self.payloads[slug])
+        for p in self.projects:
+            code,data,_=self.storage(p,'/object/authenticated/private-fixture/same.txt')
+            self.check(p['slug']+'_existing_user_object_read_survives_renewal',code==200 and data==self.payloads[p['slug']])
+        code,new_neighbor,_=self.admin('/tenants/'+self.native_tenants[other])
+        self.check('storage_neighbor_redacted_registry_unchanged',code==200 and new_neighbor==old_neighbor)
+        self.check('storage_all_object_bytes_and_xattrs_unchanged_by_renewal',self.object_snapshot(self.objects)==old_objects)
+        # Cold reload exercises native registry persistence without changing
+        # the signer or object namespace.
+        self.stop_label('shared-storage');self.start_storage()
+        code,data,_=self.storage(target,'/object/authenticated/private-fixture/same.txt',key=new,bearer=new)
+        self.check('storage_renewal_survives_native_restart',code==200 and data==self.payloads[slug])
+        code,data,_=self.storage(target,signed,anonymous=True)
+        self.check('storage_signed_url_survives_renewal_and_restart',code==200 and data==self.payloads[slug])
+        code,data,_=self.storage(neighbor,'/object/authenticated/private-fixture/same.txt')
+        self.check('storage_neighbor_reads_after_renewal_and_restart',code==200 and data==self.payloads[other])
+
     def exercise(self):
         super().exercise()
         self.setup_storage();self.exercise_storage()
         self.exercise_object_ownership_and_mutations();self.exercise_object_restore()
+        self.exercise_service_key_renewal()
     def additional_evidence(self):
         return {'scope':'REAL_SHARED_STORAGE_PLUS_TWO_PROJECT_AUTH_REST_DISPOSABLE_PG17',
-            'storage_source_commit':st.STORAGE_REF,'storage_source_tag':'v1.74.0',
+            'storage_source_commit':self.storage_source_commit,
+            'storage_source_tag':'v1.74.0' if self.storage_source_commit else None,
+            'storage_runtime_image':self.storage_runtime_image,
             'storage_dist_sha256':self.storage_tree_hash,'storage_lock_sha256':self.storage_lock_hash,
             'node_binary_sha256':hashlib.sha256(self.storage_node.read_bytes()).hexdigest(),
             'storage_instances':1,'postgres_instances':1,'object_restore':getattr(self,'object_restore_evidence',{}),
-            'not_tested':['live VAN single-to-multi Storage conversion (synthetic transition tested)','Storage donor container/ARM64','Realtime','Edge Functions','Studio','Supavisor','OAuth/MFA/SMTP','GTR migration','off-host backup','consistent production database-and-object recovery']}
+            'not_tested':['live VAN single-to-multi Storage conversion (synthetic transition tested)','Realtime','Edge Functions','Studio','Supavisor','OAuth/MFA/SMTP','GTR migration','off-host backup','consistent production database-and-object recovery']+(['Storage donor container/ARM64'] if not self.storage_runtime_image else [])}
 
 if __name__=='__main__':raise SystemExit(native.main(StorageRehearsal))
