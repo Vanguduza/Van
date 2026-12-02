@@ -105,6 +105,8 @@ def callback_routes(descriptors):
     challenge. This compiler neither proves provider authentication nor admits
     any real callback; the existing native release boundary must do that.
     """
+    if not isinstance(descriptors,list) or not 1<=len(descriptors)<=32:
+        raise ValueError('EDGE_CALLBACK_DESCRIPTORS_INVALID')
     routes={}
     for f in descriptors:
         if not isinstance(f,dict) or 'callback_ingress' not in f:continue
@@ -128,7 +130,7 @@ def callback_routes(descriptors):
             or len(required)!=len(set(required))
             or any(not isinstance(env.get(k),str) or not env[k].strip() for k in required)):
             raise ValueError('EDGE_CALLBACK_REQUIRED_PROVIDER_CONFIGURATION_MISSING')
-        if any('ALLOW_UNVERIFIED_LOCAL' in k for k in env):
+        if any(not isinstance(k,str) or 'ALLOW_UNVERIFIED_LOCAL' in k for k in env):
             raise ValueError('EDGE_CALLBACK_LOCAL_BYPASS_FLAG_FORBIDDEN')
         routes[name]=dict(policy)
     return routes
@@ -208,7 +210,7 @@ def registry(projects,credentials,shared,functions,api_endpoints,allowed_origins
     return out
 
 
-def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functions:9000',*,callbacks=None):
+def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functions:9000',*,callback_descriptors=None):
     st.validate_credential_keys(p,credentials);st.strong_secret(gateway_key)
     if not re.fullmatch(r'[A-Za-z0-9_-]{48,128}',gateway_key):raise ValueError('EDGE_INGRESS_SECRET_INVALID')
     if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*:[1-9][0-9]{0,4}',upstream) or int(upstream.rsplit(':',1)[1])>65535:
@@ -235,17 +237,8 @@ def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functio
         '        client_max_body_size 1m;','        proxy_connect_timeout 5s;','        proxy_read_timeout 15s;',
         '        proxy_pass http://'+upstream+'/;', '    }']
     callback_lines=[]
-    if callbacks is not None:
-        if not isinstance(callbacks,dict) or len(callbacks)>32:
-            raise ValueError('EDGE_CALLBACK_ROUTES_INVALID')
-        for name,policy in sorted(callbacks.items()):
-            if (not isinstance(name,str) or not NAME.fullmatch(name) or not isinstance(policy,dict)
-                or set(policy)!=CALLBACK_FIELDS or policy['methods'] not in (['POST'],['GET','POST'])
-                or not isinstance(policy['handler_source_sha256'],str)
-                or not re.fullmatch(r'[a-f0-9]{64}',policy['handler_source_sha256'])
-                or not isinstance(policy['contract_id'],str)
-                or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{2,63}',policy['contract_id'])):
-                raise ValueError('EDGE_CALLBACK_ROUTES_INVALID')
+    if callback_descriptors is not None:
+        for name,policy in sorted(callback_routes(callback_descriptors).items()):
             # Exact callback location only; no general missing-key fallback.
             # Preserve signature headers and the original body/query untouched.
             methods='|'.join(policy['methods'])
@@ -295,7 +288,7 @@ def compile_bundle(projects,private,base_gateways=None,*,target_platform='linux/
         'shared-edge.compose.env':'DIAL_EDGE_REGISTRY_SHA256='+digest+'\n'}
     for p in st.validate_projects(projects):
         pid=p['project_uuid']
-        outputs[p['slug']+'.nginx.conf']=gateway(p,private['credentials'][pid],private['shared']['gateway_keys'][pid],private['api_endpoints'][pid],None if base_gateways is None else base_gateways[pid],callbacks=callback_routes(private['functions'][pid]))
+        outputs[p['slug']+'.nginx.conf']=gateway(p,private['credentials'][pid],private['shared']['gateway_keys'][pid],private['api_endpoints'][pid],None if base_gateways is None else base_gateways[pid],callback_descriptors=private['functions'][pid])
     outputs['edge-candidate.json']=json.dumps({'kind':'EDGE_PRIVATE_CANDIDATE_NOT_DEPLOYED','registry_sha256':digest,
         'project_uuids':[p['project_uuid'] for p in projects],'edge_runtime_services_added':0,'postgres_servers_added':0,
         'callback_transport_contracts':{p['project_uuid']:callback_routes(private['functions'][p['project_uuid']]) for p in projects},
