@@ -169,7 +169,7 @@ Deno.serve(async(req:Request)=>{
     if (!origin || !p.allowed_origins.includes(origin)) return response(403,'ORIGIN_REFUSED',req,p,requestId);
     return new Response(null,{status:204,headers:{'Access-Control-Allow-Origin':origin,'Vary':'Origin',
       'Access-Control-Allow-Methods':'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS',
-      'Access-Control-Allow-Headers':'authorization,apikey,content-type,x-client-info',
+      'Access-Control-Allow-Headers':'authorization,apikey,content-type,x-client-info,x-device-id',
       'Access-Control-Max-Age':'600','Cache-Control':'no-store'}});
   }
   let identity;
