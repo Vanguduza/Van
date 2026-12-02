@@ -30,6 +30,7 @@ from datetime import datetime,timezone
 BASE=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE/'tools'))
 import bootstrap as b
+import key_lifecycle as lifecycle
 import render
 
 class Failure(RuntimeError): pass
@@ -54,7 +55,7 @@ class Rehearsal:
         if os.geteuid()==0: raise Failure('NON_ROOT_REHEARSAL_REQUIRED')
         self.args=args; self.checks=[];self.children=[];self.handles=[];self.pg_started=False
         self.process_specs={}; self.process_by_label={}
-        self.source_hashes={str(path.relative_to(BASE)):hashlib.sha256(path.read_bytes()).hexdigest() for path in [BASE/'tools/bootstrap.py',BASE/'tools/render.py',pathlib.Path(__file__)]}
+        self.source_hashes={str(path.relative_to(BASE)):hashlib.sha256(path.read_bytes()).hexdigest() for path in [BASE/'tools/bootstrap.py',BASE/'tools/render.py',BASE/'tools/key_lifecycle.py',BASE/'tools/shared_storage.py',pathlib.Path(__file__)]}
         self.temp=tempfile.TemporaryDirectory(prefix='dial-supa-auth-')
         self.work=pathlib.Path(self.temp.name);self.work.chmod(0o700)
         self.data=self.work/'data';self.sock=self.work/'socket';self.sock.mkdir()
@@ -64,7 +65,17 @@ class Rehearsal:
                   'GOMAXPROCS':'2'}
         self.projects=render.validate(json.loads((BASE/'projects.rehearsal.json').read_text()))
         self.secret={p['slug']:b.new_secrets() for p in self.projects}
-        self.keys={p['slug']:{r:b.token(p,self.secret[p['slug']]['jwt'],r) for r in ('anon','service_role')} for p in self.projects}
+        # Exercise both the extended GTR public-key contract and the unchanged
+        # default for its neighboring synthetic project.
+        self.keys={}
+        issued_at=int(time.time())
+        for p in self.projects:
+            slug=p['slug'];signer=self.secret[slug]['jwt']
+            is_gtr=slug=='nissan-gtr'
+            self.keys[slug]={
+                'anon':b.token(p,signer,'anon',now=issued_at,public_anon_days=365 if is_gtr else b.DEFAULT_API_KEY_DAYS),
+                'service_role':b.token(p,signer,'service_role',now=issued_at-60 if is_gtr else issued_at),
+            }
         self.endpoints={p['slug']:{'auth':port(),'rest':port(),'api':port()} for p in self.projects}
     def check(self,name,ok):
         if not ok: raise Failure(name)
@@ -188,6 +199,10 @@ class Rehearsal:
             self.users[slug]=user['id']
             code,session=self.api(p,'/auth/v1/token?grant_type=password','POST',{'email':'same-person@fixture.invalid','password':pw})
             self.check(slug+'_password_login',code==200 and 'access_token' in (session or {}))
+            payload=self.keys[slug]['anon'].split('.')[1]
+            public_claims=json.loads(base64.urlsafe_b64decode(payload+'='*(-len(payload)%4)))
+            expected_days=365 if slug=='nissan-gtr' else b.DEFAULT_API_KEY_DAYS
+            self.check(slug+'_native_login_with_expected_public_key_lifetime',public_claims['exp']-public_claims['iat']==expected_days*86400)
             self.sessions[slug]=session
             code,_=self.api(p,'/rest/v1/notes','POST',{'id':1,'owner_id':user['id'],'body':slug},bearer=session['access_token'])
             self.check(slug+'_rls_owner_insert',code==201)
@@ -245,8 +260,51 @@ class Rehearsal:
         for p in self.projects:
             code,session=self.api(p,'/auth/v1/token?grant_type=refresh_token','POST',{'refresh_token':self.sessions[p['slug']]['refresh_token']})
             self.check(p['slug']+'_own_refresh_still_works',code==200 and session.get('user',{}).get('id')==self.users[p['slug']])
+        if type(self) is Rehearsal:
+            self.exercise_service_key_renewal()
         self.check('legacy_database_data_untouched',self.sql('SELECT value FROM public.sentinel',db='legacy_van').stdout.strip()=='unchanged-fixture')
         self.check('legacy_database_acl_untouched',self.sql("SELECT coalesce(datacl::text,'NULL') FROM pg_database WHERE datname='legacy_van'").stdout==self.legacy_acl)
+    def exercise_service_key_renewal(self):
+        # A real gateway replacement on the disposable Auth/REST fixture only.
+        # Shared-service subclasses keep their original gateway/registry inputs.
+        p=next(p for p in self.projects if p['slug']=='nissan-gtr')
+        slug=p['slug'];signer=self.secret[slug]['jwt']
+        old=self.keys[slug]['service_role'];public=self.keys[slug]['anon']
+        new=b.token(p,signer,'service_role')
+        previous={'project_uuid':p['project_uuid'],'jwt_secret':signer,
+                  'anon_key':public,'service_role_key':old}
+        receipt=lifecycle.verify_service_renewal(p,previous,{**previous,'service_role_key':new},
+            minimum_old_remaining_seconds=300,minimum_new_remaining_seconds=7*86400)
+        self.check('fixture_service_renewal_metadata_valid',receipt['public_key_preserved'] and receipt['signer_preserved']
+            and not receipt['production_deploy_authorized'])
+        cfg=self.work/(slug+'-nginx.conf')
+        original=cfg.read_text()
+        self.check('fixture_old_key_exact_gateway_binding',original.count(old)==2 and new not in original)
+        replacement=self.work/(slug+'-renewal-nginx.conf')
+        replacement.write_text(original.replace(old,new));replacement.chmod(0o600)
+        checked=self.run([self.args.nginx,'-t','-p',str(self.work)+'/', '-c',replacement])
+        self.check('fixture_renewed_gateway_configuration',checked.returncode==0)
+        proc=self.process_by_label[slug+'-nginx']
+        if proc.poll() is None:
+            os.killpg(proc.pid,signal.SIGTERM);proc.wait(timeout=8)
+        self.check('fixture_original_gateway_stopped',proc.poll() is not None)
+        child=self.spawn([self.args.nginx,'-p',str(self.work)+'/', '-c',replacement],{},slug+'-renewed-nginx')
+        self.wait_http(child,self.endpoints[slug]['api'],'/rest/v1/notes',{'Host':p['hostname'],'apikey':new})
+        code,rows=self.api(p,'/rest/v1/notes?select=id&order=id',key=new)
+        self.check('fixture_renewed_service_apikey_works',code==200 and rows==[{'id':1},{'id':2}])
+        code,_=self.api(p,'/rest/v1/notes',key=old,bearer=new)
+        self.check('fixture_old_service_apikey_removed',code==401)
+        code,rows=self.api(p,'/rest/v1/notes?select=body',key=public,bearer=self.sessions[slug]['access_token'])
+        self.check('fixture_existing_user_session_and_public_key_survive_renewal',code==200 and rows==[{'body':slug}])
+        # Legacy JWTs signed by the unchanged signer are valid until expiry.
+        # A coordinated routine renewal is not emergency credential revocation.
+        code,rows=self.api(p,'/rest/v1/notes?select=id&order=id',key=public,bearer=old)
+        self.check('fixture_old_service_bearer_not_revoked_before_expiry',code==200 and rows==[{'id':1},{'id':2}])
+        foreign=next(q for q in self.projects if q!=p)
+        code,_=self.api(foreign,'/rest/v1/notes',bearer=new)
+        self.check('fixture_renewed_service_bearer_cannot_cross_project',code in (401,403))
+        self.keys[slug]['service_role']=new
+
     def additional_evidence(self):
         return {}
 

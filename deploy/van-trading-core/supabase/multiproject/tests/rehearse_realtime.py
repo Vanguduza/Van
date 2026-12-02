@@ -20,6 +20,7 @@ from urllib.parse import quote
 from rehearse_native import Rehearsal, Failure, BASE, port, request, main
 sys.path.insert(0,str(BASE/'tools'))
 import bootstrap as b
+import key_lifecycle as lifecycle
 import shared_realtime as rt
 import patch_realtime
 
@@ -289,13 +290,63 @@ Process.sleep(:infinity)'''
             time.sleep(.1)
         self.check('temporary_replication_slots_released_on_stop',self.sql('SELECT count(*) FROM pg_replication_slots').stdout.strip()=='0')
         self.start_realtime()
+        recovered_sockets={}
         for p in self.projects:
             sock=self.connect(p);frame=self.join(sock,p)
+            recovered_sockets[p['slug']]=sock
             self.check(p['slug']+'_private_channel_recovers_after_shared_restart',frame.get('payload',{}).get('status')=='ok')
             self.send(sock,'broadcast',{'type':'broadcast','event':'after-restart','payload':{'project':p['slug']}})
             response=self.receive(sock,lambda m:m.get('event')=='broadcast' and m.get('payload',{}).get('event')=='after-restart')
             self.check(p['slug']+'_broadcast_after_shared_restart',response['payload']['payload']['project']==p['slug'])
+        if not getattr(self,'with_storage',False):
+            self.exercise_realtime_key_renewal(recovered_sockets)
         self.check('legacy_fixture_unchanged_by_realtime',self.sql('SELECT value FROM public.sentinel',db='legacy_van').stdout.strip()=='unchanged-fixture' and self.sql("SELECT coalesce(datacl::text,'NULL') FROM pg_database WHERE datname='legacy_van'").stdout==self.legacy_acl)
+    def exercise_realtime_key_renewal(self,recovered_sockets):
+        target=next(p for p in self.projects if p['slug']=='nissan-gtr')
+        neighbor=next(p for p in self.projects if p!=target)
+        slug=target['slug'];other=neighbor['slug']
+        old=self.credentials[slug]
+        new=b.token(target,self.secret[slug]['jwt'],'service_role')
+        replacement={**old,'service_role_key':new}
+        candidate=lifecycle.verify_service_renewal(target,old,replacement,
+            minimum_old_remaining_seconds=300,minimum_new_remaining_seconds=7*86400)
+        self.check('realtime_renewal_public_key_and_signer_preserved',
+            candidate['public_key_preserved'] and candidate['signer_preserved'])
+        previous_runtime=self.process_by_label['shared-realtime']
+        previous_neighbor=self.process_by_label[other+'-nginx']
+        recovered_sockets[slug].close()
+        self.credentials[slug]=replacement
+        self.keys[slug]['service_role']=new
+        self.install_gateway(target)
+        self.wait_http(self.process_by_label[slug+'-nginx'],self.endpoints[slug]['api'],
+            '/rest/v1/notes',{'Host':target['hostname'],'apikey':new})
+        self.check('realtime_renewal_does_not_restart_shared_or_neighbor_process',
+            self.process_by_label['shared-realtime'] is previous_runtime
+            and previous_runtime.poll() is None
+            and self.process_by_label[other+'-nginx'] is previous_neighbor
+            and previous_neighbor.poll() is None)
+        self.check('realtime_old_service_apikey_removed',
+            self.denied_handshake(target,key=old['service_role_key']))
+        self.check('realtime_renewed_apikey_cannot_cross_project',
+            self.denied_handshake(neighbor,key=new))
+        sock=self.connect(target,key=new,token=self.sessions[slug]['access_token'])
+        frame=self.join(sock,target)
+        self.check('realtime_renewed_gateway_accepts_existing_user_session',
+            frame.get('payload',{}).get('status')=='ok')
+        public=self.connect(target)
+        frame=self.join(public,target)
+        self.check('realtime_public_apikey_still_works_after_renewal',
+            frame.get('payload',{}).get('status')=='ok')
+        other_sock=recovered_sockets[other]
+        self.send(other_sock,'broadcast',{'type':'broadcast','event':'neighbor-renewal-survival','payload':{'project':other}})
+        message=self.receive(other_sock,lambda m:m.get('event')=='broadcast' and m.get('payload',{}).get('event')=='neighbor-renewal-survival')
+        self.check('realtime_existing_neighbor_socket_survives_gateway_renewal',
+            message['payload']['payload']['project']==other)
+        leaked=self.receive(sock,lambda m:m.get('event')=='broadcast' and m.get('payload',{}).get('event')=='neighbor-renewal-survival',
+            timeout=.4,allow_timeout=True)
+        self.check('realtime_renewed_gateway_preserves_project_isolation',leaked is None)
+        sock.close();public.close()
+
     def exercise(self):
         super().exercise();self.setup_realtime();self.exercise_realtime()
     def cleanup(self):

@@ -70,6 +70,49 @@ class BootstrapContract(unittest.TestCase):
         self.assertEqual(dec(signature),hmac.digest(self.s['jwt'].encode(),(head+'.'+body).encode(),'sha256'))
         self.assertNotEqual(token,b.token(self.projects[1],b.new_secrets()['jwt'],'anon',now=1000))
 
+    def test_public_anon_lifetime_is_explicit_and_privilege_bounded(self):
+        def claims(token):
+            segment=token.split('.')[1]
+            return json.loads(base64.urlsafe_b64decode(segment+'='*(-len(segment)%4)))
+        for days in (365, 730, 1825):
+            c=claims(b.token(self.p,self.s['jwt'],'anon',now=1000,public_anon_days=days))
+            self.assertEqual(c['exp']-c['iat'],days*86400)
+            self.assertEqual(c['role'],'anon')
+            self.assertEqual(c['project_ref'],self.p['project_uuid'])
+            self.assertEqual(c['iss'],'https://'+self.p['hostname']+'/auth/v1')
+        for role in ('authenticated','service_role'):
+            with self.assertRaisesRegex(ValueError,'PUBLIC_ANON_ONLY'):
+                b.token(self.p,self.s['jwt'],role,now=1000,public_anon_days=365)
+            c=claims(b.token(self.p,self.s['jwt'],role,now=1000))
+            self.assertEqual(c['exp']-c['iat'],30*86400)
+        for days in (0,-1,True,365.0,'365',31,364,1826):
+            with self.subTest(days=days),self.assertRaises(ValueError):
+                b.token(self.p,self.s['jwt'],'anon',now=1000,public_anon_days=days)
+        for now in (True,-1,float('inf'),253402300799):
+            with self.subTest(now=now),self.assertRaises(ValueError):
+                b.token(self.p,self.s['jwt'],'anon',now=now,public_anon_days=365)
+
+    def test_extended_public_lifetime_requires_one_explicit_project(self):
+        with self.assertRaisesRegex(ValueError,'SINGLE_PROJECT'):
+            b.bundle(self.projects,['127.0.0.1/32'],public_anon_days=365)
+        artifacts=b.bundle([self.p],['127.0.0.1/32'],public_anon_days=365)
+        receipt=json.loads(artifacts['private-bundle-receipt.json'])
+        metadata=receipt['projects'][0]['api_key_lifetime']
+        self.assertEqual(metadata['public_anon_expires_at']-metadata['issued_at'],365*86400)
+        self.assertEqual(metadata['service_role_expires_at']-metadata['issued_at'],30*86400)
+        self.assertEqual(metadata['public_anon_days'],365)
+        self.assertEqual(metadata['service_role_days'],30)
+        self.assertFalse(metadata['rotation_verified'])
+        self.assertFalse(receipt['production_deploy_authorized'])
+        self.assertEqual(len(receipt['projects']),1)
+        creds=json.loads(artifacts[self.p['slug']+'.credentials.json'])
+        for value in (creds['jwt_secret'],creds['anon_key'],creds['service_role_key']):
+            self.assertNotIn(value,artifacts['private-bundle-receipt.json'])
+        for key,expiry in (('anon_key','public_anon_expires_at'),('service_role_key','service_role_expires_at')):
+            segment=creds[key].split('.')[1]
+            claims=json.loads(base64.urlsafe_b64decode(segment+'='*(-len(segment)%4)))
+            self.assertEqual(claims['exp'],metadata[expiry])
+
     def test_jwt_weak_secret_and_unknown_role_refused(self):
         with self.assertRaises(ValueError):b.token(self.p,'short','anon')
         with self.assertRaises(ValueError):b.token(self.p,self.s['jwt'],'postgres')

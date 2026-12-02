@@ -6,6 +6,10 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+from contextlib import redirect_stdout
+import io
+import os
 BASE=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE/'tools'))
 import bootstrap as b
@@ -150,6 +154,112 @@ class EdgeContracts(unittest.TestCase):
             self.assertEqual(f.stat().st_mode&0o777,0o700)
             self.assertTrue(all(x.stat().st_mode&0o777==0o600 for x in f.iterdir()))
             with self.assertRaises(ValueError):b.render.write_bundle(f,output)
+    def test_cli_accepts_production_sized_31_function_private_source(self):
+        target=next(p for p in self.ps if p['slug']=='nissan-gtr')
+        pid=target['project_uuid']
+        template=self.functions[pid][0]
+        self.functions[pid]=[{**template,'name':f'fixture-{i:02d}',
+            'source':'/*'+('x'*322200)+'*/ Deno.serve(()=>new Response("ok"));'}
+            for i in range(31)]
+        with tempfile.TemporaryDirectory() as td:
+            root=pathlib.Path(td);m=root/'projects.json';j=root/'input.json';out=root/'output'
+            m.write_text((BASE/'projects.rehearsal.json').read_text())
+            raw=json.dumps(self.private,ensure_ascii=False)
+            self.assertGreater(len(raw.encode()),9_990_545)
+            j.write_text(raw);j.chmod(0o600)
+            stream=io.StringIO()
+            with redirect_stdout(stream):
+                result=e.main(['--manifest',str(m),'--private-input',str(j),'--out',str(out),'--target-platform','linux/arm64','--donor-idle-timeout-ms','150000'])
+            self.assertEqual(result,0)
+            registry=(out/'registry.json').read_bytes()
+            record=json.loads(registry)
+            target_record=next(p for p in record['projects'] if p['project_uuid']==pid)
+            self.assertEqual(len(target_record['functions']),31)
+            self.assertLessEqual(len(registry),e.MAX_REGISTRY_BYTES)
+            self.assertGreater(len(registry),9_990_545)
+            receipt=json.loads((out/'edge-candidate.json').read_text())
+            self.assertEqual(receipt['registry_sha256'],hashlib.sha256(registry).hexdigest())
+            self.assertFalse(receipt['production_deploy_authorized'])
+            self.assertTrue(all(x.stat().st_mode&0o777==0o600 for x in out.iterdir()))
+            for c in self.credentials.values():
+                for field in ('jwt_secret','anon_key','service_role_key'):
+                    self.assertNotIn(c[field],stream.getvalue()+json.dumps(receipt))
+
+    def test_registry_byte_limit_includes_trailing_newline(self):
+        size=len((e.canonical(self.registry())+'\n').encode('utf-8'))
+        with patch.object(e,'MAX_REGISTRY_BYTES',size):
+            self.registry()
+        with patch.object(e,'MAX_REGISTRY_BYTES',size-1):
+            with self.assertRaisesRegex(ValueError,'REGISTRY_TOO_LARGE'):self.registry()
+
+    def test_edge_private_source_reader_rejects_invalid_or_unsafe_inputs(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=pathlib.Path(td);j=root/'input.json'
+            for invalid in (b'',b'{"a":1,"a":2}',b'{"a":NaN}',b'{"a":"\xff"}',b'{"a":1}garbage'):
+                j.write_bytes(invalid);j.chmod(0o600)
+                with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                    e.load_edge_private_json(j)
+            j.write_bytes(b'{"a":1}')
+            j.chmod(0o644)
+            with self.assertRaises(ValueError):e.load_edge_private_json(j)
+            j.chmod(0o600)
+            link=root/'link.json';link.symlink_to(j)
+            with self.assertRaises((ValueError,OSError)):e.load_edge_private_json(link)
+            link.unlink();os.link(j,link)
+            with self.assertRaises(ValueError):e.load_edge_private_json(j)
+            link.unlink()
+            with j.open('wb') as stream:stream.truncate(e.MAX_EDGE_PRIVATE_INPUT_BYTES+1)
+            with self.assertRaisesRegex(ValueError,'SIZE_INVALID'):e.load_edge_private_json(j)
+
+    def callback_descriptor(self):
+        p=self.ps[0];uid=p['project_uuid']
+        f=copy.deepcopy(self.functions[uid][0]);f['auth']='apikey'
+        f['callback_ingress']={'methods':['POST'],'handler_source_sha256':hashlib.sha256(f['source'].encode()).hexdigest(),
+            'contract_id':'synthetic-hmac-v1','required_env':['CANARY']}
+        return p,uid,f
+
+    def test_callback_exact_route_only_injects_anon_transport(self):
+        p,uid,f=self.callback_descriptor();self.functions[uid]=[f]
+        outputs=e.compile_bundle(self.ps,self.private)
+        config=outputs[p['slug']+'.nginx.conf']
+        first=config.split('    location = /functions/v1/identify {',1)[1].split('    location ^~ /functions/v1/identify/',1)[0]
+        self.assertIn('proxy_set_header apikey '+self.credentials[uid]['anon_key']+';',first)
+        self.assertIn('proxy_set_header Authorization "";',first)
+        self.assertNotIn(self.credentials[uid]['service_role_key'],first)
+        self.assertIn('proxy_pass http://functions:9000/identify;',first)
+        self.assertIn('if ($request_method !~ "^(?:POST)$") { return 405; }',first)
+        self.assertIn('location ^~ /functions/v1/identify/ { return 404; }',config)
+        other=next(q for q in self.ps if q!=p)
+        self.assertNotIn('location = /functions/v1/identify',outputs[other['slug']+'.nginx.conf'])
+        generic=config.split('    location ^~ /functions/v1/ {',1)[1]
+        self.assertNotIn('proxy_set_header apikey',generic)
+        receipt=json.loads(outputs['edge-candidate.json'])
+        self.assertFalse(receipt['provider_authentication_qualified'])
+        self.assertFalse(receipt['production_deploy_authorized'])
+        self.assertEqual(receipt['callback_transport_contracts'][uid]['identify'],f['callback_ingress'])
+        registry=json.loads(outputs['registry.json'])
+        record=next(q for q in registry['projects'] if q['project_uuid']==uid)['functions'][0]
+        self.assertEqual(record['auth'],'apikey')
+        self.assertNotIn('callback_ingress',record)
+
+    def test_callback_refuses_changed_source_privileged_transport_and_unverified_local_flags(self):
+        p,uid,f=self.callback_descriptor()
+        for change in ('source','auth','required_env','methods','flag','contract'):
+            bad=copy.deepcopy(f)
+            if change=='source':bad['source']+=' '
+            if change=='auth':bad['auth']='service_role'
+            if change=='required_env':bad['env']['CANARY']=' '
+            if change=='methods':bad['callback_ingress']['methods']=['POST','DELETE']
+            if change=='flag':bad['env']['PROVIDER_ALLOW_UNVERIFIED_LOCAL']='0'
+            if change=='contract':bad['callback_ingress']['contract_id']='bad;value'
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                e.function(p,self.credentials[uid],bad,self.api[uid])
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                e.gateway(p,self.credentials[uid],self.shared['gateway_keys'][uid],self.api[uid],callback_descriptors=[bad])
+        self.assertRaises(ValueError,e.callback_routes,[f,f])
+        f['callback_ingress']['methods']=['GET','POST']
+        self.assertEqual(e.callback_routes([f])['identify']['methods'],['GET','POST'])
+
     def test_direct_cli_denies_nonprivate_json(self):
         with tempfile.TemporaryDirectory() as td:
             root=pathlib.Path(td);m=root/'projects.json';j=root/'input.json'

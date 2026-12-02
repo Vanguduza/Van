@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
 import secrets
@@ -21,14 +22,46 @@ VERSION='1.76.2'
 SOURCE_COMMIT='db47af5264be7a6e649d9488cc4f3f0da16ff875'
 AMD64_IMAGE_DIGEST='sha256:b331c6422f4f4bebd6052357da5f3c87610128c8cb530390ca024eb68cf4bf2e'
 KIND='DIAL_SHARED_EDGE_PRIVATE_REGISTRY_V1'
+MAX_REGISTRY_BYTES=16*1024*1024
+# The private source envelope can include JSON escape overhead and descriptors.
+# Keep this bound local to Edge; do not expand recovery/credential reader limits.
+MAX_EDGE_PRIVATE_INPUT_BYTES=32*1024*1024
 NAME=re.compile(r'^[a-z][a-z0-9-]{1,47}$')
 ENV=re.compile(r'^[A-Z][A-Z0-9_]{0,63}$')
 FUNCTION_FIELDS={'name','source','auth','env','net_allow','memory_mb','timeout_ms','cpu_ms','allow_service_role'}
+CALLBACK_FIELDS={'methods','handler_source_sha256','contract_id','required_env'}
 RESERVED={'SUPABASE_URL','SUPABASE_PUBLIC_URL','SUPABASE_ANON_KEY','SUPABASE_SERVICE_ROLE_KEY','DIAL_PROJECT_ID'}
 
 
 def canonical(value):
     return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
+
+
+def load_edge_private_json(path: pathlib.Path):
+    """Read a bounded UTF-8 Edge source envelope via the private file boundary."""
+    with recovery.private_directory(path.parent) as directory:
+        fd=recovery.open_private_file(directory,path.name)
+        try:
+            before=os.fstat(fd)
+            if not 0<before.st_size<=MAX_EDGE_PRIVATE_INPUT_BYTES:
+                raise ValueError('EDGE_PRIVATE_INPUT_SIZE_INVALID')
+            raw=bytearray()
+            while True:
+                chunk=os.read(fd,min(1024*1024,MAX_EDGE_PRIVATE_INPUT_BYTES+1-len(raw)))
+                if not chunk:break
+                raw.extend(chunk)
+                if len(raw)>MAX_EDGE_PRIVATE_INPUT_BYTES:
+                    raise ValueError('EDGE_PRIVATE_INPUT_TOO_LARGE')
+            after=os.fstat(fd)
+            if (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(
+                after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns) or len(raw)!=before.st_size:
+                raise ValueError('EDGE_PRIVATE_INPUT_CHANGED_DURING_READ')
+            def reject_constant(value):
+                raise ValueError('EDGE_PRIVATE_INPUT_NONFINITE_JSON')
+            return json.loads(raw.decode('utf-8',errors='strict'),
+                object_pairs_hook=b.render.unique_object,parse_constant=reject_constant)
+        finally:
+            os.close(fd)
 
 
 def project_host(p):
@@ -63,9 +96,52 @@ def origins_checked(origins):
     return origins
 
 
+def callback_routes(descriptors):
+    """Explicit transport declarations for independently authenticated handlers.
+
+    A provider callback may lack a Supabase API key. The exact route injects
+    ONLY the public anon credential and removes caller Authorization. The
+    pinned handler, not this gateway, must authenticate its own signature or
+    challenge. This compiler neither proves provider authentication nor admits
+    any real callback; the existing native release boundary must do that.
+    """
+    if not isinstance(descriptors,list) or not 1<=len(descriptors)<=32:
+        raise ValueError('EDGE_CALLBACK_DESCRIPTORS_INVALID')
+    routes={}
+    for f in descriptors:
+        if not isinstance(f,dict) or 'callback_ingress' not in f:continue
+        policy=f['callback_ingress']
+        name=f.get('name')
+        if not isinstance(name,str) or not NAME.fullmatch(name) or name in routes or f.get('auth')!='apikey':
+            raise ValueError('EDGE_CALLBACK_REQUIRES_EXPLICIT_ANON_TRANSPORT')
+        if not isinstance(policy,dict) or set(policy)!=CALLBACK_FIELDS:
+            raise ValueError('EDGE_CALLBACK_CONTRACT_FIELDS_INVALID')
+        if policy['methods'] not in (['POST'],['GET','POST']):
+            raise ValueError('EDGE_CALLBACK_METHODS_INVALID')
+        if not isinstance(policy['contract_id'],str) or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{2,63}',policy['contract_id']):
+            raise ValueError('EDGE_CALLBACK_CONTRACT_ID_REQUIRED')
+        source=f.get('source')
+        if not isinstance(source,str) or policy['handler_source_sha256']!=hashlib.sha256(source.encode()).hexdigest():
+            raise ValueError('EDGE_CALLBACK_EXACT_HANDLER_DIGEST_REQUIRED')
+        env=f.get('env')
+        required=policy['required_env']
+        if (not isinstance(env,dict) or not isinstance(required,list) or not 1<=len(required)<=8
+            or any(not isinstance(k,str) or not ENV.fullmatch(k) or k in RESERVED for k in required)
+            or len(required)!=len(set(required))
+            or any(not isinstance(env.get(k),str) or not env[k].strip() for k in required)):
+            raise ValueError('EDGE_CALLBACK_REQUIRED_PROVIDER_CONFIGURATION_MISSING')
+        if any(not isinstance(k,str) or 'ALLOW_UNVERIFIED_LOCAL' in k for k in env):
+            raise ValueError('EDGE_CALLBACK_LOCAL_BYPASS_FLAG_FORBIDDEN')
+        routes[name]=dict(policy)
+    return routes
+
+
 def function(p,credentials,descriptor,api_url):
-    if not isinstance(descriptor,dict) or set(descriptor)!=FUNCTION_FIELDS:raise ValueError('EDGE_FUNCTION_FIELDS_INVALID')
+    if not isinstance(descriptor,dict) or set(descriptor) not in (FUNCTION_FIELDS,FUNCTION_FIELDS|{'callback_ingress'}):
+        raise ValueError('EDGE_FUNCTION_FIELDS_INVALID')
+    callback_routes([descriptor])
     f=dict(descriptor)
+    f.pop('callback_ingress',None)
     if not isinstance(f['name'],str) or not NAME.fullmatch(f['name']):raise ValueError('EDGE_FUNCTION_NAME_INVALID')
     if not isinstance(f['source'],str) or not 1<=len(f['source'].encode())<=1048576 or '\0' in f['source']:
         raise ValueError('EDGE_BUNDLED_SOURCE_INVALID')
@@ -130,11 +206,11 @@ def registry(projects,credentials,shared,functions,api_endpoints,allowed_origins
             'issuer':'https://'+p['hostname']+'/auth/v1','audience':'authenticated',
             'allowed_origins':origins_checked(allowed_origins[ident]),'functions':sorted(fs,key=lambda x:x['name'])})
     out={'schema_version':1,'kind':KIND,'worker_root':worker_root,'health_key':shared['health_key'],'projects':result}
-    if len(canonical(out).encode())>16777216:raise ValueError('EDGE_REGISTRY_TOO_LARGE')
+    if len((canonical(out)+'\n').encode('utf-8'))>MAX_REGISTRY_BYTES:raise ValueError('EDGE_REGISTRY_TOO_LARGE')
     return out
 
 
-def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functions:9000'):
+def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functions:9000',*,callback_descriptors=None):
     st.validate_credential_keys(p,credentials);st.strong_secret(gateway_key)
     if not re.fullmatch(r'[A-Za-z0-9_-]{48,128}',gateway_key):raise ValueError('EDGE_INGRESS_SECRET_INVALID')
     if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*:[1-9][0-9]{0,4}',upstream) or int(upstream.rsplit(':',1)[1])>65535:
@@ -160,7 +236,23 @@ def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functio
         '        proxy_set_header X-Forwarded-Prefix "";','        proxy_set_header X-Dial-Edge-Health "";',
         '        client_max_body_size 1m;','        proxy_connect_timeout 5s;','        proxy_read_timeout 15s;',
         '        proxy_pass http://'+upstream+'/;', '    }']
-    return text.replace(marker,'\n'.join(lines),1)
+    callback_lines=[]
+    if callback_descriptors is not None:
+        for name,policy in sorted(callback_routes(callback_descriptors).items()):
+            # Exact callback location only; no general missing-key fallback.
+            # Preserve signature headers and the original body/query untouched.
+            methods='|'.join(policy['methods'])
+            callback_lines.extend([
+                '    location = /functions/v1/'+name+' {',
+                '        if ($request_method !~ "^(?:'+methods+')$") { return 405; }',
+                *lines[1:-2],
+                '        proxy_set_header apikey '+credentials['anon_key']+';',
+                '        proxy_set_header Authorization "";',
+                '        proxy_pass http://'+upstream+'/'+name+';',
+                '    }',
+                '    location ^~ /functions/v1/'+name+'/ { return 404; }',
+            ])
+    return text.replace(marker,'\n'.join(callback_lines+lines),1)
 
 
 def overlay(*, target_platform='linux/amd64', donor_idle_timeout_ms=None):
@@ -196,9 +288,11 @@ def compile_bundle(projects,private,base_gateways=None,*,target_platform='linux/
         'shared-edge.compose.env':'DIAL_EDGE_REGISTRY_SHA256='+digest+'\n'}
     for p in st.validate_projects(projects):
         pid=p['project_uuid']
-        outputs[p['slug']+'.nginx.conf']=gateway(p,private['credentials'][pid],private['shared']['gateway_keys'][pid],private['api_endpoints'][pid],None if base_gateways is None else base_gateways[pid])
+        outputs[p['slug']+'.nginx.conf']=gateway(p,private['credentials'][pid],private['shared']['gateway_keys'][pid],private['api_endpoints'][pid],None if base_gateways is None else base_gateways[pid],callback_descriptors=private['functions'][pid])
     outputs['edge-candidate.json']=json.dumps({'kind':'EDGE_PRIVATE_CANDIDATE_NOT_DEPLOYED','registry_sha256':digest,
         'project_uuids':[p['project_uuid'] for p in projects],'edge_runtime_services_added':0,'postgres_servers_added':0,
+        'callback_transport_contracts':{p['project_uuid']:callback_routes(private['functions'][p['project_uuid']]) for p in projects},
+        'provider_authentication_qualified':False,
         'production_deploy_authorized':False,'upstream_version':VERSION if target_platform=='linux/amd64' else '1.77.9',
         'upstream_source_commit':SOURCE_COMMIT if target_platform=='linux/amd64' else None,
         'files':{n:hashlib.sha256(t.encode()).hexdigest() for n,t in outputs.items()}},indent=2,sort_keys=True)+'\n'
@@ -214,11 +308,11 @@ def main(argv=None):
     parser.add_argument('--donor-idle-timeout-ms',type=int)
     a=parser.parse_args(argv)
     try:
-        projects,_=b.render.load_manifest(a.manifest);private=recovery.load_private_json(a.private_input)
+        projects,_=b.render.load_manifest(a.manifest);private=load_edge_private_json(a.private_input)
         out=compile_bundle(projects,private,target_platform=a.target_platform,donor_idle_timeout_ms=a.donor_idle_timeout_ms);b.render.write_bundle(a.out,out)
         print('PRIVATE_EDGE_CANDIDATE_WRITTEN_NOT_DEPLOYED')
         return 0
-    except (ValueError,KeyError,TypeError,OSError):
+    except (ValueError,KeyError,TypeError,OSError,OverflowError,RecursionError):
         print('REFUSED_EDGE_CANDIDATE')
         return 2
 

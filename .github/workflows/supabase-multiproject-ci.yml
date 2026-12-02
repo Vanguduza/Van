@@ -93,7 +93,23 @@ jobs:
 
           with open(sys.argv[1], encoding="utf-8") as source:
               result = json.load(source)
-          if (result["state"] != "PASS" or result["check_count"] != 101
+          required_lifecycle_checks = {
+              "fixture-project_native_login_with_expected_public_key_lifetime",
+              "nissan-gtr_native_login_with_expected_public_key_lifetime",
+              "fixture_service_renewal_metadata_valid",
+              "fixture_old_key_exact_gateway_binding",
+              "fixture_renewed_gateway_configuration",
+              "fixture_original_gateway_stopped",
+              "fixture_renewed_service_apikey_works",
+              "fixture_old_service_apikey_removed",
+              "fixture_existing_user_session_and_public_key_survive_renewal",
+              "fixture_old_service_bearer_not_revoked_before_expiry",
+              "fixture_renewed_service_bearer_cannot_cross_project",
+          }
+          checks = result["checks"]
+          if (result["state"] != "PASS" or result["check_count"] != 112
+                  or len(checks) != 112 or len(set(checks)) != 112
+                  or not required_lifecycle_checks.issubset(checks)
                   or result["runtime_architecture"] != "aarch64"
                   or not result["cleanup_completed"] or result["production_changes"]):
               raise SystemExit("Native rehearsal evidence did not meet the fixture contract")
@@ -105,6 +121,113 @@ jobs:
         with:
           name: supabase-arm64-auth-rest
           path: ${{ runner.temp }}/supabase-evidence/
+          if-no-files-found: error
+
+  arm64-storage:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      POSTGRES_IMAGE: supabase/postgres@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
+      AUTH_IMAGE: supabase/gotrue@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b
+      REST_IMAGE: postgrest/postgrest@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf
+      STORAGE_IMAGE: supabase/storage-api@sha256:8526956cb462e9f7d392e9848ec77133b2769982ed614e9753cc687e8e4339a6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build exact donor Storage runtime with isolated fixture
+        shell: bash
+        run: |
+          test "$(uname -m)" = aarch64
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+          mkdir -p "$build_dir/source/tests"
+          cp -r "$SUPABASE_SOURCE/tools" "$SUPABASE_SOURCE/projects.rehearsal.json" "$build_dir/source/"
+          cp "$SUPABASE_SOURCE/tests/rehearse_native.py" "$SUPABASE_SOURCE/tests/rehearse_storage.py" "$build_dir/source/tests/"
+          cat > "$build_dir/Dockerfile" <<'DOCKERFILE'
+          ARG POSTGRES_IMAGE
+          ARG AUTH_IMAGE
+          ARG REST_IMAGE
+          ARG STORAGE_IMAGE
+          FROM ${POSTGRES_IMAGE} AS postgres
+          FROM ${AUTH_IMAGE} AS gotrue
+          FROM ${REST_IMAGE} AS postgrest
+          FROM ${STORAGE_IMAGE}
+          USER root
+          RUN apk add --no-cache python3 nginx
+          COPY --from=postgres /nix/ /nix/
+          COPY --from=gotrue /usr/local/bin/auth /fixture-bin/auth
+          COPY --from=gotrue /usr/local/etc/auth/migrations /fixture-bin/migrations
+          COPY --from=postgrest /usr/bin/postgrest /fixture-bin/postgrest
+          COPY --from=postgrest /usr/lib/aarch64-linux-gnu/ /usr/lib/aarch64-linux-gnu/
+          COPY --from=postgrest /usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 /lib/ld-linux-aarch64.so.1
+          COPY source /fixture-source
+          RUN chmod -R a+rX /fixture-source /fixture-bin && test -r /app/dist/start/server.js
+          USER 100:101
+          ENTRYPOINT ["/usr/bin/python3", "/fixture-source/tests/rehearse_storage.py"]
+          DOCKERFILE
+          docker build --platform linux/arm64 \
+            --build-arg POSTGRES_IMAGE="$POSTGRES_IMAGE" --build-arg AUTH_IMAGE="$AUTH_IMAGE" \
+            --build-arg REST_IMAGE="$REST_IMAGE" --build-arg STORAGE_IMAGE="$STORAGE_IMAGE" \
+            --tag supabase-ci-storage-fixture "$build_dir"
+      - name: Verify Storage coexistence, object recovery and routine renewal offline
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/storage-evidence"
+          mkdir "$evidence"
+          git rev-parse HEAD > "$evidence/source-commit.txt"
+          printf '%s\n' "$POSTGRES_IMAGE" "$AUTH_IMAGE" "$REST_IMAGE" "$STORAGE_IMAGE" > "$evidence/images.txt"
+          docker image inspect --format '{{.Architecture}} {{.Id}}' supabase-ci-storage-fixture > "$evidence/fixture-image.txt"
+          sudo chown 100:101 "$evidence"
+          docker run --rm --network none --memory 1536m --cpus 2 --pids-limit 512 \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=768m,mode=1777 \
+            --mount "type=bind,src=$evidence,dst=/output" \
+            -e DIAL_REHEARSAL_STORAGE_RUNTIME_IMAGE="$STORAGE_IMAGE" \
+            -e DIAL_REHEARSAL_STORAGE_NODE=/usr/local/bin/node \
+            -e DIAL_REHEARSAL_STORAGE_SOURCE=/app \
+            supabase-ci-storage-fixture \
+            --pg-bin /nix/var/nix/profiles/default/bin --pg-lib /tmp/emptylib \
+            --auth-bin /fixture-bin/auth --rest-bin /fixture-bin/postgrest \
+            --report /output/native-storage-result.json
+          sudo chmod a+r "$evidence/native-storage-result.json"
+          python3 - "$evidence/native-storage-result.json" "$STORAGE_IMAGE" <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              result = json.load(source)
+          required = {
+              "original_preconversion_signed_url_remains_valid",
+              "local_object_copy_matches_bytes_and_xattrs",
+              "neighbor_object_tree_unchanged_by_restore",
+              "real_api_reads_restored_object_bytes",
+              "storage_native_service_key_only_patch",
+              "storage_only_encrypted_service_key_changes_in_registry",
+              "storage_neighbor_registry_credential_fingerprints_unchanged",
+              "storage_renewed_service_key_reads_own_object",
+              "storage_old_service_apikey_removed",
+              "storage_renewed_key_cannot_cross_project",
+              "storage_existing_signed_url_survives_renewal",
+              "storage_all_object_bytes_and_xattrs_unchanged_by_renewal",
+              "storage_renewal_survives_native_restart",
+              "storage_signed_url_survives_renewal_and_restart",
+              "storage_neighbor_reads_after_renewal_and_restart",
+          }
+          if (result["state"] != "PASS" or result["runtime_architecture"] != "aarch64"
+                  or result["storage_runtime_image"] != sys.argv[2]
+                  or result["storage_source_commit"] is not None
+                  or not result["cleanup_completed"] or result["production_changes"]
+                  or not required.issubset(result["checks"])):
+              raise SystemExit("Native Storage evidence did not meet fixture contract")
+          PYTHON
+      - name: Upload native Storage evidence
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-arm64-storage
+          path: ${{ runner.temp }}/storage-evidence/
           if-no-files-found: error
 
   shared-service-candidates:
