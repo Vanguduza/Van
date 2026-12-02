@@ -382,6 +382,12 @@ class StorageRehearsal(Rehearsal):
         self.check('storage_renewal_target_registered',code==200 and isinstance(old_target,dict))
         code,old_neighbor,_=self.admin('/tenants/'+self.native_tenants[other])
         self.check('storage_renewal_neighbor_registered',code==200 and isinstance(old_neighbor,dict))
+        def registry_fingerprints(native_id):
+            return self.sql("SELECT md5(service_key),md5(anon_key),md5(jwt_secret),md5(database_url) FROM public.tenants WHERE id="+b.lit(native_id),db=st.CONTROL_DB).stdout.strip().split('|')
+        before_target=registry_fingerprints(tenant)
+        before_neighbor=registry_fingerprints(self.native_tenants[other])
+        self.check('storage_renewal_registry_fingerprints_complete',
+            len(before_target)==4 and len(before_neighbor)==4 and all(len(x)==32 for x in before_target+before_neighbor))
         old_objects=self.object_snapshot(self.objects)
         old_shared=self.process_by_label['shared-storage']
         old_neighbor_gateway=self.process_by_label[other+'-nginx']
@@ -391,6 +397,11 @@ class StorageRehearsal(Rehearsal):
         signed=body['signedURL']
         code,_,_=self.admin('/tenants/'+tenant,'PATCH',{'serviceKey':new})
         self.check('storage_native_service_key_only_patch',code==204)
+        after_target=registry_fingerprints(tenant)
+        self.check('storage_only_encrypted_service_key_changes_in_registry',
+            len(after_target)==4 and after_target[0]!=before_target[0] and after_target[1:]==before_target[1:])
+        self.check('storage_neighbor_registry_credential_fingerprints_unchanged',
+            registry_fingerprints(self.native_tenants[other])==before_neighbor)
         self.keys[slug]['service_role']=new
         self.configure_gateways(selected=target)
         self.check('storage_renewal_shared_and_neighbor_processes_preserved',
