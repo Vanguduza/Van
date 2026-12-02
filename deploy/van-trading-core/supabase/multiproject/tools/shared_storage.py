@@ -283,7 +283,7 @@ def compile_bundle(projects: list[dict], credentials: dict, shared: dict,
 
 
 def validate_credential_keys(p: dict, c: dict) -> None:
-    import base64,hmac,math,time
+    import base64,hmac,time
     secret=strong_secret(c['jwt_secret'])
     decode=lambda s:base64.urlsafe_b64decode(s+'='*(-len(s)%4))
     for role,key in (('anon',c['anon_key']),('service_role',c['service_role_key'])):
@@ -295,9 +295,9 @@ def validate_credential_keys(p: dict, c: dict) -> None:
             if not hmac.compare_digest(signed,decode(signature)) or algorithm.get('alg')!='HS256':raise ValueError()
             if claims.get('role')!=role or claims.get('iss')!='https://'+p['hostname']+'/auth/v1' or claims.get('aud')!='authenticated':raise ValueError()
             expiry=claims.get('exp')
-            if type(expiry) not in (int,float) or not math.isfinite(expiry) or not expiry>time.time():raise ValueError()
+            if type(expiry) not in (int,float) or not time.time()<expiry<=253402300799:raise ValueError()
             if claims.get('project_ref')!=p['project_uuid']:raise ValueError()
-        except (ValueError,TypeError,KeyError,UnicodeError):
+        except (ValueError,TypeError,KeyError,UnicodeError,AttributeError,OverflowError):
             raise ValueError('STORAGE_PROJECT_SIGNING_CREDENTIAL_MISMATCH') from None
 
 
