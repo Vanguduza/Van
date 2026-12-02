@@ -19,6 +19,8 @@ import time
 import tempfile
 from rehearse_native import BASE,Rehearsal,Failure,main,port,request
 import shared_edge as edge
+import bootstrap as b
+import key_lifecycle as lifecycle
 
 IDENTITY = r'''Deno.serve(async req=>{
  const digest=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,'0')).join('');
@@ -230,7 +232,54 @@ class EdgeRehearsal(Rehearsal):
             code,_=request(self.edgeport,'/identity',headers={'Host':edge.project_host(p),'apikey':self.keys[p['slug']]['anon'],'Authorization':'Bearer '+self.sessions[p['slug']]['access_token']})
             self.check(p['slug']+'_direct_runtime_requires_private_ingress_key',code==421)
         code,_=request(self.edgeport,'/_internal/health');self.check('internal_health_is_not_public',code==404)
-        self.stop_edge_label('shared-edge-runtime');self.start_edge()
+        # Renew only the GTR service-role credential in this disposable
+        # fixture. The shared process restarts on the new exact registry;
+        # the neighboring gateway, signer, user sessions and public keys
+        # remain unchanged. This is not a zero-downtime rotation claim.
+        target=next(p for p in self.projects if p['slug']=='nissan-gtr')
+        slug=target['slug'];pid=target['project_uuid']
+        neighbor=next(p for p in self.projects if p!=target)
+        old=self.edge_credentials[pid]
+        new_key=b.token(target,self.secret[slug]['jwt'],'service_role')
+        replacement={**old,'service_role_key':new_key}
+        renewal=lifecycle.verify_service_renewal(target,old,replacement,
+            minimum_old_remaining_seconds=300,minimum_new_remaining_seconds=7*86400)
+        self.check('edge_renewal_candidate_preserves_public_key_and_signer',
+            renewal['public_key_preserved'] and renewal['signer_preserved'])
+        new_credentials={**self.edge_credentials,pid:replacement}
+        new_config=edge.registry(self.projects,**{**self.edge_private,'credentials':new_credentials})
+        before={row['project_uuid']:row for row in self.edge_config['projects']}
+        after={row['project_uuid']:row for row in new_config['projects']}
+        self.check('edge_renewal_neighbor_registry_unchanged',before[neighbor['project_uuid']]==after[neighbor['project_uuid']])
+        prior_functions={f['name']:f for f in before[pid]['functions']}
+        renewed_functions={f['name']:f for f in after[pid]['functions']}
+        self.check('edge_renewal_only_service_capable_worker_revisions_change',
+            all((prior_functions[name]['revision']!=f['revision'] if 'SUPABASE_SERVICE_ROLE_KEY' in f['env'] else prior_functions[name]==f)
+                and prior_functions[name]['source_sha256']==f['source_sha256']
+                for name,f in renewed_functions.items()) and set(prior_functions)==set(renewed_functions))
+        self.stop_edge_label('shared-edge-runtime')
+        self.edge_credentials=new_credentials
+        self.edge_private['credentials']=new_credentials
+        self.edge_config=new_config
+        self.edge_registry.write_text(edge.canonical(new_config)+'\n')
+        self.edge_config_hash=hashlib.sha256(self.edge_registry.read_bytes()).hexdigest()
+        self.keys[slug]['service_role']=new_key
+        self.install_edge_gateway(target)
+        self.start_edge()
+        code,rows=self.invoke(target,'service-notes',token=new_key,key=new_key)
+        self.check('edge_renewed_service_worker_reads_own_rows',code==200 and isinstance(rows,list)
+            and {row['body'] for row in rows}=={slug,slug+'-private-second','edge-write-once'})
+        code,_=self.invoke(target,'service-notes',token=new_key,key=old['service_role_key'])
+        self.check('edge_old_service_apikey_removed',code==401)
+        code,_=self.invoke(neighbor,'service-notes',token=new_key,key=self.keys[neighbor['slug']]['anon'])
+        self.check('edge_renewed_service_credential_cannot_cross_project',code==401)
+        code,rows=self.invoke(neighbor,'service-notes',token=self.keys[neighbor['slug']]['service_role'])
+        self.check('edge_neighbor_service_worker_unchanged',code==200 and isinstance(rows,list)
+            and {row['body'] for row in rows}=={neighbor['slug'],neighbor['slug']+'-private-second','edge-write-once'})
+        for p in self.projects:
+            code,rows=self.invoke(p,'notes')
+            self.check(p['slug']+'_existing_user_edge_session_after_renewal',code==200 and isinstance(rows,list)
+                and {row['body'] for row in rows}=={p['slug'],'edge-write-once'})
         for p in self.projects:
             code,result=self.invoke(p,'identity');self.check(p['slug']+'_edge_restart_preserves_scoped_identity',code==200 and result['project']==p['project_uuid'])
             code,rows=self.api(p,'/rest/v1/notes?select=body',bearer=self.sessions[p['slug']]['access_token'])
