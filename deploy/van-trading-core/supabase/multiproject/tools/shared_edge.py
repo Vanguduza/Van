@@ -24,7 +24,7 @@ KIND='DIAL_SHARED_EDGE_PRIVATE_REGISTRY_V1'
 NAME=re.compile(r'^[a-z][a-z0-9-]{1,47}$')
 ENV=re.compile(r'^[A-Z][A-Z0-9_]{0,63}$')
 FUNCTION_FIELDS={'name','source','auth','env','net_allow','memory_mb','timeout_ms','cpu_ms','allow_service_role'}
-RESERVED={'SUPABASE_URL','SUPABASE_ANON_KEY','SUPABASE_SERVICE_ROLE_KEY','DIAL_PROJECT_ID'}
+RESERVED={'SUPABASE_URL','SUPABASE_PUBLIC_URL','SUPABASE_ANON_KEY','SUPABASE_SERVICE_ROLE_KEY','DIAL_PROJECT_ID'}
 
 
 def canonical(value):
@@ -81,7 +81,9 @@ def function(p,credentials,descriptor,api_url):
             not isinstance(v,str) or len(v.encode())>16384 or '\0' in v):raise ValueError('EDGE_FUNCTION_ENV_INVALID')
         env[k]=v
     api=endpoint(p,api_url)
-    env.update(DIAL_PROJECT_ID=p['project_uuid'],SUPABASE_URL=api_url.rstrip('/'),SUPABASE_ANON_KEY=credentials['anon_key'])
+    # Provider callbacks use the canonical TLS hostname; database RPCs use the private gateway.
+    env.update(DIAL_PROJECT_ID=p['project_uuid'],SUPABASE_URL=api_url.rstrip('/'),
+               SUPABASE_PUBLIC_URL='https://'+p['hostname'],SUPABASE_ANON_KEY=credentials['anon_key'])
     if f.pop('allow_service_role'):env['SUPABASE_SERVICE_ROLE_KEY']=credentials['service_role_key']
     if not isinstance(f['net_allow'],list) or len(f['net_allow'])>15:raise ValueError('EDGE_EGRESS_ALLOWLIST_INVALID')
     for n in f['net_allow']:
