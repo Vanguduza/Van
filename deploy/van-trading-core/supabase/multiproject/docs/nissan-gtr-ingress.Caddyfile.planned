@@ -1,0 +1,4 @@
+# Proposed only: use the existing automatic HTTPS policy.
+api.nissangtrauto.co.zw {
+    reverse_proxy 127.0.0.1:18083
+}
