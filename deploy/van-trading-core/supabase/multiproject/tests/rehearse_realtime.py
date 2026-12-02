@@ -318,6 +318,8 @@ Process.sleep(:infinity)'''
         self.credentials[slug]=replacement
         self.keys[slug]['service_role']=new
         self.install_gateway(target)
+        self.wait_http(self.process_by_label[slug+'-nginx'],self.endpoints[slug]['api'],
+            '/rest/v1/notes',{'Host':target['hostname'],'apikey':new})
         self.check('realtime_renewal_does_not_restart_shared_or_neighbor_process',
             self.process_by_label['shared-realtime'] is previous_runtime
             and previous_runtime.poll() is None
