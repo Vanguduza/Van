@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
 import secrets
@@ -21,6 +22,10 @@ VERSION='1.76.2'
 SOURCE_COMMIT='db47af5264be7a6e649d9488cc4f3f0da16ff875'
 AMD64_IMAGE_DIGEST='sha256:b331c6422f4f4bebd6052357da5f3c87610128c8cb530390ca024eb68cf4bf2e'
 KIND='DIAL_SHARED_EDGE_PRIVATE_REGISTRY_V1'
+MAX_REGISTRY_BYTES=16*1024*1024
+# The private source envelope can include JSON escape overhead and descriptors.
+# Keep this bound local to Edge; do not expand recovery/credential reader limits.
+MAX_EDGE_PRIVATE_INPUT_BYTES=32*1024*1024
 NAME=re.compile(r'^[a-z][a-z0-9-]{1,47}$')
 ENV=re.compile(r'^[A-Z][A-Z0-9_]{0,63}$')
 FUNCTION_FIELDS={'name','source','auth','env','net_allow','memory_mb','timeout_ms','cpu_ms','allow_service_role'}
@@ -29,6 +34,33 @@ RESERVED={'SUPABASE_URL','SUPABASE_PUBLIC_URL','SUPABASE_ANON_KEY','SUPABASE_SER
 
 def canonical(value):
     return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
+
+
+def load_edge_private_json(path: pathlib.Path):
+    """Read a bounded UTF-8 Edge source envelope via the private file boundary."""
+    with recovery.private_directory(path.parent) as directory:
+        fd=recovery.open_private_file(directory,path.name)
+        try:
+            before=os.fstat(fd)
+            if not 0<before.st_size<=MAX_EDGE_PRIVATE_INPUT_BYTES:
+                raise ValueError('EDGE_PRIVATE_INPUT_SIZE_INVALID')
+            raw=bytearray()
+            while True:
+                chunk=os.read(fd,min(1024*1024,MAX_EDGE_PRIVATE_INPUT_BYTES+1-len(raw)))
+                if not chunk:break
+                raw.extend(chunk)
+                if len(raw)>MAX_EDGE_PRIVATE_INPUT_BYTES:
+                    raise ValueError('EDGE_PRIVATE_INPUT_TOO_LARGE')
+            after=os.fstat(fd)
+            if (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(
+                after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns) or len(raw)!=before.st_size:
+                raise ValueError('EDGE_PRIVATE_INPUT_CHANGED_DURING_READ')
+            def reject_constant(value):
+                raise ValueError('EDGE_PRIVATE_INPUT_NONFINITE_JSON')
+            return json.loads(raw.decode('utf-8',errors='strict'),
+                object_pairs_hook=b.render.unique_object,parse_constant=reject_constant)
+        finally:
+            os.close(fd)
 
 
 def project_host(p):
@@ -130,7 +162,7 @@ def registry(projects,credentials,shared,functions,api_endpoints,allowed_origins
             'issuer':'https://'+p['hostname']+'/auth/v1','audience':'authenticated',
             'allowed_origins':origins_checked(allowed_origins[ident]),'functions':sorted(fs,key=lambda x:x['name'])})
     out={'schema_version':1,'kind':KIND,'worker_root':worker_root,'health_key':shared['health_key'],'projects':result}
-    if len(canonical(out).encode())>16777216:raise ValueError('EDGE_REGISTRY_TOO_LARGE')
+    if len((canonical(out)+'\n').encode('utf-8'))>MAX_REGISTRY_BYTES:raise ValueError('EDGE_REGISTRY_TOO_LARGE')
     return out
 
 
@@ -214,11 +246,11 @@ def main(argv=None):
     parser.add_argument('--donor-idle-timeout-ms',type=int)
     a=parser.parse_args(argv)
     try:
-        projects,_=b.render.load_manifest(a.manifest);private=recovery.load_private_json(a.private_input)
+        projects,_=b.render.load_manifest(a.manifest);private=load_edge_private_json(a.private_input)
         out=compile_bundle(projects,private,target_platform=a.target_platform,donor_idle_timeout_ms=a.donor_idle_timeout_ms);b.render.write_bundle(a.out,out)
         print('PRIVATE_EDGE_CANDIDATE_WRITTEN_NOT_DEPLOYED')
         return 0
-    except (ValueError,KeyError,TypeError,OSError):
+    except (ValueError,KeyError,TypeError,OSError,OverflowError,RecursionError):
         print('REFUSED_EDGE_CANDIDATE')
         return 2
 
