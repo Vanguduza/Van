@@ -47,6 +47,17 @@ class EdgeContracts(unittest.TestCase):
             self.assertEqual(p['internal_host'],p['project_uuid'].replace('-','')+'.edge.internal')
             self.assertEqual(p['anon_key'],self.credentials[p['project_uuid']]['anon_key'])
             self.assertNotEqual(p['gateway_key'],self.shared['health_key'])
+    def test_public_origin_is_bound_to_each_project_not_internal_api(self):
+        record=self.registry()
+        origins=[]
+        for p in record['projects']:
+            f=p['functions'][0]; env=f['env']
+            self.assertEqual(env['SUPABASE_PUBLIC_URL'],'https://'+p['hostname'])
+            self.assertEqual(env['SUPABASE_URL'],self.api[p['project_uuid']])
+            self.assertNotEqual(env['SUPABASE_PUBLIC_URL'],env['SUPABASE_URL'])
+            self.assertEqual(f['net_allow'],[e.endpoint(next(x for x in self.ps if x['project_uuid']==p['project_uuid']),self.api[p['project_uuid']])])
+            origins.append(env['SUPABASE_PUBLIC_URL'])
+        self.assertEqual(len(origins),len(set(origins)))
     def test_runtime_revision_binds_code_and_permissions(self):
         p=self.ps[0];uid=p['project_uuid'];f=self.functions[uid][0]
         a=e.function(p,self.credentials[uid],f,self.api[uid])
@@ -69,7 +80,7 @@ class EdgeContracts(unittest.TestCase):
         with self.assertRaises(ValueError):e.function(p,self.credentials[uid],f,self.api[uid])
     def test_env_cannot_override_project_identity_or_native_flags(self):
         p=self.ps[0];uid=p['project_uuid']
-        for name in ('SUPABASE_SERVICE_ROLE_KEY','SUPABASE_URL','DIAL_PROJECT_ID','DENO_FLAGS','NODE_OPTIONS','LD_PRELOAD','DIAL_EDGE_REGISTRY'):
+        for name in ('SUPABASE_SERVICE_ROLE_KEY','SUPABASE_URL','SUPABASE_PUBLIC_URL','DIAL_PROJECT_ID','DENO_FLAGS','NODE_OPTIONS','LD_PRELOAD','DIAL_EDGE_REGISTRY'):
             f=copy.deepcopy(self.functions[uid][0]);f['env'][name]='unexpected'
             with self.subTest(name=name),self.assertRaises(ValueError):e.function(p,self.credentials[uid],f,self.api[uid])
     def test_function_limits_fail_closed(self):
