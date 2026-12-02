@@ -1,0 +1,416 @@
+name: Supabase multi-project qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/supabase-multiproject-ci.yml'
+      - 'deploy/van-trading-core/supabase/**'
+
+permissions:
+  contents: read
+
+env:
+  SUPABASE_SOURCE: deploy/van-trading-core/supabase/multiproject
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run multi-project source tests
+        run: |
+          /usr/bin/python3 -m unittest discover -s "$SUPABASE_SOURCE/tests" -v
+          node --test "$SUPABASE_SOURCE/admin/admission.test.mjs"
+
+  arm64-auth-rest:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      # Image digests observed on van-trading-core.
+      POSTGRES_IMAGE: supabase/postgres@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
+      AUTH_IMAGE: supabase/gotrue@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b
+      REST_IMAGE: postgrest/postgrest@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build the disposable native fixture
+        shell: bash
+        run: |
+          test "$(uname -m)" = aarch64
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+          mkdir -p "$build_dir/source/tests"
+          cp -r "$SUPABASE_SOURCE/tools" "$SUPABASE_SOURCE/projects.rehearsal.json" "$build_dir/source/"
+          cp "$SUPABASE_SOURCE/tests/rehearse_native.py" "$build_dir/source/tests/"
+          cat > "$build_dir/Dockerfile" <<'DOCKERFILE'
+          ARG POSTGRES_IMAGE
+          ARG AUTH_IMAGE
+          ARG REST_IMAGE
+          FROM ${AUTH_IMAGE} AS gotrue
+          FROM ${REST_IMAGE} AS postgrest
+          FROM ${POSTGRES_IMAGE}
+          USER root
+          RUN apk add --no-cache python3 nginx
+          COPY --from=gotrue /usr/local/bin/auth /fixture-bin/auth
+          COPY --from=gotrue /usr/local/etc/auth/migrations /fixture-bin/migrations
+          COPY --from=postgrest /usr/bin/postgrest /fixture-bin/postgrest
+          COPY --from=postgrest /usr/lib/aarch64-linux-gnu/ /usr/lib/aarch64-linux-gnu/
+          COPY --from=postgrest /usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 /lib/ld-linux-aarch64.so.1
+          COPY source /fixture-source
+          RUN chmod -R a+rX /fixture-source /fixture-bin
+          USER 100:101
+          ENTRYPOINT ["/usr/bin/python3", "/fixture-source/tests/rehearse_native.py"]
+          DOCKERFILE
+          docker build --platform linux/arm64 \
+            --build-arg POSTGRES_IMAGE --build-arg AUTH_IMAGE --build-arg REST_IMAGE \
+            --tag supabase-ci-fixture "$build_dir"
+
+      - name: Test Auth and REST isolation with no network
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/supabase-evidence"
+          mkdir "$evidence"
+          git rev-parse HEAD > "$evidence/source-commit.txt"
+          printf '%s\n' "$POSTGRES_IMAGE" "$AUTH_IMAGE" "$REST_IMAGE" > "$evidence/images.txt"
+          sudo chown 100:101 "$evidence"
+          docker run --rm --network none --memory 768m --cpus 1 --pids-limit 256 \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=384m,mode=1777 \
+            --mount "type=bind,src=$evidence,dst=/output" supabase-ci-fixture \
+            --pg-bin /nix/var/nix/profiles/default/bin --pg-lib /tmp/emptylib \
+            --auth-bin /fixture-bin/auth --rest-bin /fixture-bin/postgrest \
+            --report /output/native-result.json
+          sudo chmod a+r "$evidence/native-result.json"
+          python3 - "$evidence/native-result.json" <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              result = json.load(source)
+          required_lifecycle_checks = {
+              "fixture-project_native_login_with_expected_public_key_lifetime",
+              "nissan-gtr_native_login_with_expected_public_key_lifetime",
+              "fixture_service_renewal_metadata_valid",
+              "fixture_old_key_exact_gateway_binding",
+              "fixture_renewed_gateway_configuration",
+              "fixture_original_gateway_stopped",
+              "fixture_renewed_service_apikey_works",
+              "fixture_old_service_apikey_removed",
+              "fixture_existing_user_session_and_public_key_survive_renewal",
+              "fixture_old_service_bearer_not_revoked_before_expiry",
+              "fixture_renewed_service_bearer_cannot_cross_project",
+          }
+          checks = result["checks"]
+          if (result["state"] != "PASS" or result["check_count"] != 112
+                  or len(checks) != 112 or len(set(checks)) != 112
+                  or not required_lifecycle_checks.issubset(checks)
+                  or result["runtime_architecture"] != "aarch64"
+                  or not result["cleanup_completed"] or result["production_changes"]):
+              raise SystemExit("Native rehearsal evidence did not meet the fixture contract")
+          PYTHON
+
+      - name: Upload native rehearsal evidence
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-arm64-auth-rest
+          path: ${{ runner.temp }}/supabase-evidence/
+          if-no-files-found: error
+
+  arm64-storage:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      POSTGRES_IMAGE: supabase/postgres@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
+      AUTH_IMAGE: supabase/gotrue@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b
+      REST_IMAGE: postgrest/postgrest@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf
+      STORAGE_IMAGE: supabase/storage-api@sha256:8526956cb462e9f7d392e9848ec77133b2769982ed614e9753cc687e8e4339a6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build exact donor Storage runtime with isolated fixture
+        shell: bash
+        run: |
+          test "$(uname -m)" = aarch64
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+          mkdir -p "$build_dir/source/tests"
+          cp -r "$SUPABASE_SOURCE/tools" "$SUPABASE_SOURCE/projects.rehearsal.json" "$build_dir/source/"
+          cp "$SUPABASE_SOURCE/tests/rehearse_native.py" "$SUPABASE_SOURCE/tests/rehearse_storage.py" "$build_dir/source/tests/"
+          cat > "$build_dir/Dockerfile" <<'DOCKERFILE'
+          ARG POSTGRES_IMAGE
+          ARG AUTH_IMAGE
+          ARG REST_IMAGE
+          ARG STORAGE_IMAGE
+          FROM ${POSTGRES_IMAGE} AS postgres
+          FROM ${AUTH_IMAGE} AS gotrue
+          FROM ${REST_IMAGE} AS postgrest
+          FROM ${STORAGE_IMAGE}
+          USER root
+          RUN apk add --no-cache python3 nginx
+          COPY --from=postgres /nix/ /nix/
+          COPY --from=gotrue /usr/local/bin/auth /fixture-bin/auth
+          COPY --from=gotrue /usr/local/etc/auth/migrations /fixture-bin/migrations
+          COPY --from=postgrest /usr/bin/postgrest /fixture-bin/postgrest
+          COPY --from=postgrest /usr/lib/aarch64-linux-gnu/ /usr/lib/aarch64-linux-gnu/
+          COPY --from=postgrest /usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 /lib/ld-linux-aarch64.so.1
+          COPY source /fixture-source
+          RUN chmod -R a+rX /fixture-source /fixture-bin && test -r /app/dist/start/server.js
+          USER 100:101
+          ENTRYPOINT ["/usr/bin/python3", "/fixture-source/tests/rehearse_storage.py"]
+          DOCKERFILE
+          docker build --platform linux/arm64 \
+            --build-arg POSTGRES_IMAGE="$POSTGRES_IMAGE" --build-arg AUTH_IMAGE="$AUTH_IMAGE" \
+            --build-arg REST_IMAGE="$REST_IMAGE" --build-arg STORAGE_IMAGE="$STORAGE_IMAGE" \
+            --tag supabase-ci-storage-fixture "$build_dir"
+      - name: Verify Storage coexistence, object recovery and routine renewal offline
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/storage-evidence"
+          mkdir "$evidence"
+          git rev-parse HEAD > "$evidence/source-commit.txt"
+          printf '%s\n' "$POSTGRES_IMAGE" "$AUTH_IMAGE" "$REST_IMAGE" "$STORAGE_IMAGE" > "$evidence/images.txt"
+          docker image inspect --format '{{.Architecture}} {{.Id}}' supabase-ci-storage-fixture > "$evidence/fixture-image.txt"
+          sudo chown 100:101 "$evidence"
+          docker run --rm --network none --memory 1536m --cpus 2 --pids-limit 512 \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=768m,mode=1777 \
+            --mount "type=bind,src=$evidence,dst=/output" \
+            -e DIAL_REHEARSAL_STORAGE_RUNTIME_IMAGE="$STORAGE_IMAGE" \
+            -e DIAL_REHEARSAL_STORAGE_NODE=/usr/local/bin/node \
+            -e DIAL_REHEARSAL_STORAGE_SOURCE=/app \
+            supabase-ci-storage-fixture \
+            --pg-bin /nix/var/nix/profiles/default/bin --pg-lib /tmp/emptylib \
+            --auth-bin /fixture-bin/auth --rest-bin /fixture-bin/postgrest \
+            --report /output/native-storage-result.json
+          sudo chmod a+r "$evidence/native-storage-result.json"
+          python3 - "$evidence/native-storage-result.json" "$STORAGE_IMAGE" <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              result = json.load(source)
+          required = {
+              "original_preconversion_signed_url_remains_valid",
+              "local_object_copy_matches_bytes_and_xattrs",
+              "neighbor_object_tree_unchanged_by_restore",
+              "real_api_reads_restored_object_bytes",
+              "storage_native_service_key_only_patch",
+              "storage_only_encrypted_service_key_changes_in_registry",
+              "storage_neighbor_registry_credential_fingerprints_unchanged",
+              "storage_renewed_service_key_reads_own_object",
+              "storage_old_service_apikey_removed",
+              "storage_renewed_key_cannot_cross_project",
+              "storage_existing_signed_url_survives_renewal",
+              "storage_all_object_bytes_and_xattrs_unchanged_by_renewal",
+              "storage_renewal_survives_native_restart",
+              "storage_signed_url_survives_renewal_and_restart",
+              "storage_neighbor_reads_after_renewal_and_restart",
+          }
+          if (result["state"] != "PASS" or result["runtime_architecture"] != "aarch64"
+                  or result["storage_runtime_image"] != sys.argv[2]
+                  or result["storage_source_commit"] is not None
+                  or not result["cleanup_completed"] or result["production_changes"]
+                  or not required.issubset(result["checks"])):
+              raise SystemExit("Native Storage evidence did not meet fixture contract")
+          PYTHON
+      - name: Upload native Storage evidence
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-arm64-storage
+          path: ${{ runner.temp }}/storage-evidence/
+          if-no-files-found: error
+
+  shared-service-candidates:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      POSTGRES_IMAGE: supabase/postgres@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
+      AUTH_IMAGE: supabase/gotrue@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b
+      REST_IMAGE: postgrest/postgrest@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf
+      REALTIME_SOURCE_SHA: c8b27c7a37a5c60fee5b5a11632231d8e2c0a8c9
+      REALTIME_ARM64_BASE: supabase/realtime@sha256:3ffe20e5d54782b1f34514d04f9c62d9bc95340d2cf6e69548d25df364b0bf69
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Prepare pinned Realtime source
+        run: |
+          test "$(uname -m)" = aarch64
+          work="$RUNNER_TEMP/shared-supabase"
+          mkdir -p "$work/realtime" "$work/evidence"
+          upstream="https://raw.githubusercontent.com/supabase/realtime/$REALTIME_SOURCE_SHA"
+          curl --fail --silent --show-error --location --proto '=https' \
+            "$upstream/lib/realtime/tenants/replication_connection.ex" -o "$work/replication_connection.ex"
+          curl --fail --silent --show-error --location --proto '=https' \
+            "$upstream/priv/repo/tenant_db_dump_17.sql" -o "$work/tenant_db_dump_17.sql"
+          printf '%s  %s\n' 1c03ab307e3df0799040e839cf696a9e316a2c432c42c85a2135b57764ba2efe \
+            "$work/tenant_db_dump_17.sql" | sha256sum --check --strict
+          /usr/bin/python3 "$SUPABASE_SOURCE/tools/patch_realtime.py" \
+            --source "$work/replication_connection.ex" --out "$work/realtime/replication_connection.ex"
+          chmod a+r "$work/realtime/replication_connection.ex"
+          cp "$SUPABASE_SOURCE/realtime-image/compile_patch.exs" "$work/realtime/"
+          sed "s|^FROM supabase/realtime@sha256:.*$|FROM $REALTIME_ARM64_BASE|" \
+            "$SUPABASE_SOURCE/realtime-image/Dockerfile" > "$work/realtime/Dockerfile"
+
+      - name: Check the complete Compose and systemd candidate models
+        run: |
+          work="$RUNNER_TEMP/shared-supabase"
+          source_sha=$(git rev-parse HEAD)
+          /usr/bin/python3 "$SUPABASE_SOURCE/tests/check_management_compose.py" \
+            --repo "$PWD" --donor-ref "$source_sha" --upstream-schema "$work/tenant_db_dump_17.sql" \
+            --report "$work/evidence/compose-model.json"
+          /usr/bin/python3 "$SUPABASE_SOURCE/tests/check_management_compose.py" \
+            --repo "$PWD" --donor-ref "$source_sha" --upstream-schema "$work/tenant_db_dump_17.sql" \
+            --target-platform linux/arm64 --report "$work/evidence/compose-arm64-model.json"
+          /usr/bin/python3 "$SUPABASE_SOURCE/tests/check_lifecycle.py" \
+            --repo "$PWD" --donor-ref "$source_sha" --report "$work/evidence/lifecycle-model.json"
+          printf '%s\n' "$source_sha" > "$work/evidence/source-commit.txt"
+
+      - name: Build native ARM64 Realtime and admin images
+        run: |
+          work="$RUNNER_TEMP/shared-supabase"
+          docker build --network none --platform linux/arm64 --tag supabase-ci-realtime "$work/realtime"
+          docker build --platform linux/arm64 --tag supabase-ci-admin "$SUPABASE_SOURCE/admin"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --entrypoint cat supabase-ci-realtime /app/dial-realtime-slot-patch.json \
+            > "$work/evidence/realtime-module.json"
+          docker image inspect --format '{{.Architecture}} {{.Id}}' \
+            supabase-ci-realtime supabase-ci-admin > "$work/evidence/images.txt"
+          test "$(grep -c '^arm64 sha256:' "$work/evidence/images.txt")" = 2
+
+      - name: Rehearse Realtime isolation with six replication slots
+        run: |
+          work="$RUNNER_TEMP/shared-supabase"
+          mkdir -p "$work/runtime/source"
+          cp -r "$SUPABASE_SOURCE/tests" "$SUPABASE_SOURCE/tools" "$SUPABASE_SOURCE/projects.rehearsal.json" "$work/runtime/source/"
+          cat > "$work/runtime/source/tests/rehearse_realtime_ci.py" <<'PYTHON'
+          from rehearse_native import Rehearsal, main
+          from rehearse_realtime import RealtimeRehearsal
+
+
+          class SixSlotRealtimeRehearsal(RealtimeRehearsal):
+              def start_pg(self):
+                  Rehearsal.start_pg(self)
+                  with (self.data / "postgresql.conf").open("a") as config:
+                      config.write("\nwal_level=logical\nmax_wal_senders=10\nmax_replication_slots=6\n")
+                      config.write("max_slot_wal_keep_size='64MB'\nmax_wal_size='128MB'\n")
+                  restarted = self.run(
+                      [self.args.pg_bin / "pg_ctl", "-D", self.data,
+                       "-l", self.work / "postgres.log", "-w", "restart"], timeout=30
+                  )
+                  self.check("fixture_logical_wal_enabled", restarted.returncode == 0
+                             and self.sql("SHOW wal_level").stdout.strip() == "logical")
+                  self.check("fixture_six_replication_slots",
+                             self.sql("SHOW max_replication_slots").stdout.strip() == "6")
+
+
+          raise SystemExit(main(SixSlotRealtimeRehearsal))
+          PYTHON
+          cat > "$work/runtime/Dockerfile" <<'DOCKERFILE'
+          ARG POSTGRES_IMAGE
+          ARG AUTH_IMAGE
+          ARG REST_IMAGE
+          FROM ${POSTGRES_IMAGE} AS postgres
+          FROM ${AUTH_IMAGE} AS gotrue
+          FROM ${REST_IMAGE} AS postgrest
+          FROM supabase-ci-realtime
+          USER root
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              nginx python3 python3-websocket libpq5 libnuma1 libgmp10 \
+              && rm -rf /var/lib/apt/lists/*
+          COPY --from=postgres /nix/ /nix/
+          COPY --from=gotrue /usr/local/bin/auth /fixture-bin/auth
+          COPY --from=gotrue /usr/local/etc/auth/migrations /fixture-bin/migrations
+          COPY --from=postgrest /usr/bin/postgrest /fixture-bin/postgrest
+          COPY source /fixture-source
+          ENV DIAL_REHEARSAL_REALTIME_RELEASE=/app \
+              DIAL_REHEARSAL_REALTIME_LIB=/usr/lib/aarch64-linux-gnu \
+              DIAL_REHEARSAL_WEBSOCKET_LIB=/usr/lib/python3/dist-packages
+          USER 65534:65534
+          ENTRYPOINT ["/usr/bin/python3", "/fixture-source/tests/rehearse_realtime_ci.py"]
+          DOCKERFILE
+          docker build --platform linux/arm64 \
+            --build-arg POSTGRES_IMAGE --build-arg AUTH_IMAGE --build-arg REST_IMAGE \
+            --tag supabase-ci-realtime-test "$work/runtime"
+          output="$work/realtime-results"
+          mkdir "$output"
+          sudo chown 65534:65534 "$output"
+          docker run --rm --network none --memory 1g --cpus 2 --pids-limit 512 \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
+            --mount "type=bind,src=$output,dst=/output" supabase-ci-realtime-test \
+            --pg-bin /nix/var/nix/profiles/default/bin --pg-lib /tmp/emptylib \
+            --auth-bin /fixture-bin/auth --rest-bin /fixture-bin/postgrest \
+            --report /output/realtime-result.json
+          sudo install -m 644 "$output/realtime-result.json" "$work/evidence/realtime-result.json"
+          /usr/bin/python3 - "$work/evidence/realtime-result.json" <<'PYTHON'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              result = json.load(source)
+          assert result["state"] == "PASS" and result["runtime_architecture"] == "aarch64"
+          assert result["cleanup_completed"] and not result["production_changes"]
+          assert len(result["slots"]) == 4
+          assert "fixture_six_replication_slots" in result["checks"]
+          assert "temporary_replication_slots_released_on_stop" in result["checks"]
+          PYTHON
+
+      - name: Rehearse shared Edge on the current ARM64 runtime
+        env:
+          EDGE_IMAGE: supabase/edge-runtime@sha256:6b850a2ccf0bf50ecac9accff8098095cd191c389c2a53c59b857aa0f53a8343
+        run: |
+          work="$RUNNER_TEMP/shared-supabase"
+          edge="$work/edge-runtime"
+          mkdir -p "$edge"
+          cp -r "$SUPABASE_SOURCE/edge" "$edge/source-edge"
+          npm --prefix "$edge/source-edge/main" ci --ignore-scripts --no-audit --no-fund
+          npm --prefix "$edge/source-edge/main" run build
+          cat > "$edge/Dockerfile" <<'DOCKERFILE'
+          ARG EDGE_IMAGE
+          FROM ${EDGE_IMAGE} AS edge
+          USER root
+          RUN cp "$(command -v edge-runtime)" /tmp/edge-native
+          FROM supabase-ci-realtime-test
+          USER root
+          COPY --from=edge /tmp/edge-native /fixture-bin/edge-runtime
+          COPY source-edge/main/dist /fixture-edge-main
+          COPY source-edge/main/index.ts source-edge/main/package-lock.json /fixture-source/edge/main/
+          ENV DIAL_REHEARSAL_EDGE_MAIN=/fixture-edge-main \
+              DIAL_REHEARSAL_EDGE_BIN=/fixture-edge-run/edge-runtime
+          USER 65534:65534
+          ENTRYPOINT ["/bin/sh", "-ec", "cp /fixture-bin/edge-runtime /fixture-edge-run/edge-runtime; exec /usr/bin/python3 /fixture-source/tests/rehearse_edge.py \"$@\"", "edge-ci"]
+          DOCKERFILE
+          docker build --network none --platform linux/arm64 --build-arg EDGE_IMAGE \
+            --tag supabase-ci-edge-test "$edge"
+          output="$work/edge-results"
+          mkdir "$output"
+          sudo chown 65534:65534 "$output"
+          docker run --rm --network none --memory 1g --cpus 2 --pids-limit 512 \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
+            --tmpfs /fixture-edge-run:rw,nosuid,nodev,exec,size=512m,uid=65534,gid=65534,mode=0700 \
+            --mount "type=bind,src=$output,dst=/output" supabase-ci-edge-test \
+            --pg-bin /nix/var/nix/profiles/default/bin --pg-lib /tmp/emptylib \
+            --auth-bin /fixture-bin/auth --rest-bin /fixture-bin/postgrest \
+            --report /output/edge-result.json
+          sudo install -m 644 "$output/edge-result.json" "$work/evidence/edge-result.json"
+          printf '%s\n' "$EDGE_IMAGE" > "$work/evidence/edge-image.txt"
+
+      - name: Upload shared service qualification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-arm64-shared-service-candidates
+          path: ${{ runner.temp }}/shared-supabase/evidence/
+          if-no-files-found: error
