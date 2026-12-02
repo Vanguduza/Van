@@ -230,6 +230,22 @@ class EdgeRehearsal(Rehearsal):
             origin=self.edge_private['allowed_origins'][p['project_uuid']][0]
             code,_=self.invoke(p,'identity',token=False,key='',method='OPTIONS',extra={'Origin':origin})
             self.check(slug+'_approved_browser_preflight',code==204)
+            connection=http.client.HTTPConnection('127.0.0.1',self.endpoints[slug]['api'],timeout=8)
+            try:
+                connection.request('OPTIONS','/functions/v1/identity',headers={
+                    'Host':p['hostname'],'Origin':origin,'Access-Control-Request-Method':'POST',
+                    'Access-Control-Request-Headers':'authorization,apikey,content-type,x-client-info,x-device-id'})
+                preflight=connection.getresponse()
+                allowed={h.strip().lower() for h in (preflight.getheader('Access-Control-Allow-Headers') or '').split(',')}
+                preflight.read()
+                self.check(slug+'_browser_device_id_preflight_compatible',
+                    preflight.status==204 and preflight.getheader('Access-Control-Allow-Origin')==origin
+                    and allowed=={'authorization','apikey','content-type','x-client-info','x-device-id'})
+                self.check(slug+'_browser_preflight_excludes_internal_and_worker_authority_headers',
+                    not ({'x-worker-secret','x-dial-edge-gateway','x-dial-project-id','x-tenant-id'} & allowed)
+                    and preflight.getheader('Access-Control-Allow-Credentials') is None)
+            finally:
+                connection.close()
             code,_=self.invoke(p,'identity',extra={'Origin':'https://unapproved.example.invalid'})
             self.check(slug+'_foreign_browser_origin_refused',code==403)
             code,result=self.invoke(p,'echo-body',method='POST',body={'value':'synthetic'})
