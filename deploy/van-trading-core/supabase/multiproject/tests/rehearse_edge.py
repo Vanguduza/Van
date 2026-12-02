@@ -52,6 +52,19 @@ SANDBOX = r'''Deno.serve(async req=>{
   worker_factory:typeof EdgeRuntime.userWorkers==='undefined'?'DENIED:NotExposed':'ALLOWED'
  });
 });'''
+SIGNED_CALLBACK=r'''Deno.serve(async req=>{
+ const signature=req.headers.get('x-fixture-signature')??'';
+ if(!/^[a-f0-9]{64}$/.test(signature))return new Response('signature required',{status:401});
+ const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(Deno.env.get('FIXTURE_CALLBACK_SECRET')??''),
+  {name:'HMAC',hash:'SHA-256'},false,['verify']);
+ const sig=new Uint8Array(signature.match(/../g).map(s=>parseInt(s,16)));
+ if(!await crypto.subtle.verify('HMAC',key,sig,await req.arrayBuffer()))return new Response('signature rejected',{status:401});
+ // This is a synthetic observation, not authorization: HMAC above is the authority.
+ const raw=req.headers.get('authorization')??'';
+ const part=raw.split('.')[1]??'';
+ const role=JSON.parse(atob(part.replaceAll('-','+').replaceAll('_','/'))).role;
+ return Response.json({project:Deno.env.get('DIAL_PROJECT_ID'),transport_role:role});
+});'''
 MUTATE_THROW=r'''Deno.serve(async req=>{
  const token=req.headers.get('authorization').slice(7).split('.')[1];
  const sub=JSON.parse(atob(token.replaceAll('-','+').replaceAll('_','/'))).sub;
@@ -82,6 +95,7 @@ class EdgeRehearsal(Rehearsal):
         self.foreign_module=self.edge_state/'other-project-private.ts'
         self.foreign_module.write_text('export const canary="SHOULD_NOT_REACH_A_DIFFERENT_WORKER";')
         self.edge_canaries={p['slug']:p['slug']+'-synthetic-function-secret' for p in self.projects}
+        self.callback_secrets={p['slug']:p['slug']+'-synthetic-hmac-fixture-only' for p in self.projects}
         for path in [BASE/'tools/shared_edge.py',BASE/'edge/main/index.ts',BASE/'edge/main/package-lock.json',pathlib.Path(__file__)]:
             self.source_hashes[str(path.relative_to(BASE))]=hashlib.sha256(path.read_bytes()).hexdigest()
         self.edge_hashes={'native_binary':hashlib.sha256(self.edge_bin.read_bytes()).hexdigest(),
@@ -100,7 +114,11 @@ class EdgeRehearsal(Rehearsal):
         for p in self.projects:
             pid=p['project_uuid'];slug=p['slug'];other=next(q for q in self.projects if q!=p)
             custom={'CUSTOM_CANARY':self.edge_canaries[slug]}
-            functions[pid]=[
+            callback=self.descriptor('signed-fixture',SIGNED_CALLBACK,auth='apikey',
+                env={'FIXTURE_CALLBACK_SECRET':self.callback_secrets[slug]})
+            callback['callback_ingress']={'methods':['POST'],'handler_source_sha256':hashlib.sha256(SIGNED_CALLBACK.encode()).hexdigest(),
+                'contract_id':'synthetic-hmac-v1','required_env':['FIXTURE_CALLBACK_SECRET']}
+            functions[pid]=[callback,
                 self.descriptor('identity',IDENTITY,env=custom),
                 self.descriptor('notes',NOTES),
                 self.descriptor('service-notes',NOTES,auth='service_role',privileged=True),
@@ -138,7 +156,8 @@ class EdgeRehearsal(Rehearsal):
     def install_edge_gateway(self,p):
         self.stop_edge_label(p['slug']+'-nginx')
         config=edge.gateway(p,self.edge_credentials[p['project_uuid']],self.edge_shared['gateway_keys'][p['project_uuid']],
-            self.edge_api[p['project_uuid']],upstream='127.0.0.1:'+str(self.edgeport))
+            self.edge_api[p['project_uuid']],upstream='127.0.0.1:'+str(self.edgeport),
+            callback_descriptors=self.edge_private['functions'][p['project_uuid']])
         self.launch_edge_gateway(p,config)
     def launch_edge_gateway(self,p,text):
         ep=self.endpoints[p['slug']];text=text.replace('listen 8080','listen 127.0.0.1:'+str(ep['api']))
@@ -171,6 +190,24 @@ class EdgeRehearsal(Rehearsal):
             code,_=self.invoke(p,'service-notes');self.check(slug+'_user_cannot_invoke_service_function',code==401)
             code,result=self.invoke(p,'api-ping',token=False)
             self.check(slug+'_explicit_apikey_function',code==200 and result.get('project')==p['project_uuid'])
+            payload={'fixture':'signed callback body'}
+            signature=hmac.digest(self.callback_secrets[slug].encode(),json.dumps(payload).encode(),'sha256').hex()
+            wrong_signature=hmac.digest(self.callback_secrets[foreign].encode(),json.dumps(payload).encode(),'sha256').hex()
+            code,_=self.invoke(p,'signed-fixture',token=False,key='',method='POST',body=payload)
+            self.check(slug+'_unsigned_synthetic_callback_refused',code==401)
+            code,_=self.invoke(p,'signed-fixture',token=False,key='',method='POST',body=payload,extra={'X-Fixture-Signature':wrong_signature})
+            self.check(slug+'_foreign_signature_callback_refused',code==401)
+            code,result=self.invoke(p,'signed-fixture',token=False,key='',method='POST',body=payload,extra={'X-Fixture-Signature':signature})
+            self.check(slug+'_signed_callback_without_caller_apikey',code==200 and result=={'project':p['project_uuid'],'transport_role':'anon'})
+            code,result=self.invoke(p,'signed-fixture',token=self.keys[slug]['service_role'],key=self.keys[slug]['service_role'],
+                method='POST',body=payload,extra={'X-Fixture-Signature':signature})
+            self.check(slug+'_callback_transport_cannot_inherit_privileged_caller',code==200 and result=={'project':p['project_uuid'],'transport_role':'anon'})
+            code,_=self.invoke(p,'signed-fixture',token=False,key='',method='GET')
+            self.check(slug+'_callback_wrong_method_refused',code==405)
+            code,_=self.invoke(p,'signed-fixture/extra',token=False,key='',method='POST',body=payload,extra={'X-Fixture-Signature':signature})
+            self.check(slug+'_callback_extra_path_refused',code==404)
+            code,_=self.invoke(p,'api-ping',token=False,key='')
+            self.check(slug+'_callback_transport_does_not_admit_unrelated_function',code==401)
             for label,kwargs in [('missing_apikey',{'key':''}),('invalid_apikey',{'key':'wrong'}),
                 ('foreign_apikey',{'key':self.keys[foreign]['anon']}),('foreign_bearer',{'token':self.sessions[foreign]['access_token']}),
                 ('foreign_service',{'token':self.keys[foreign]['service_role']}),('missing_user',{'token':False})]:
