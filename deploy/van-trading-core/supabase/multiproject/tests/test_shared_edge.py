@@ -169,7 +169,7 @@ class EdgeContracts(unittest.TestCase):
             j.write_text(raw);j.chmod(0o600)
             stream=io.StringIO()
             with redirect_stdout(stream):
-                result=e.main(['--manifest',str(m),'--private-input',str(j),'--out',str(out),'--target-platform','linux/arm64'])
+                result=e.main(['--manifest',str(m),'--private-input',str(j),'--out',str(out),'--target-platform','linux/arm64','--donor-idle-timeout-ms','150000'])
             self.assertEqual(result,0)
             registry=(out/'registry.json').read_bytes()
             record=json.loads(registry)
