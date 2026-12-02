@@ -2,23 +2,27 @@
 
 Owner selected public API origin: https://api.nissangtrauto.co.zw
 
-Read-only DNS and host observations on 2026-12-02:
-- Authoritative nameservers: ns1–ns4.impressivehost.com. The apex A record points to Vercel (76.76.21.21). Authoritative A, AAAA and CNAME for the new API name return NXDOMAIN. Preserve all existing website, mail, verification and CAA records. No DNS record has been changed.
-- Existing Caddy 2.11.4 is active and listens on TCP 80/443. Current Caddyfile adaptation could not be completed; the full active configuration and lifecycle integration need independent verification before reload.
-- Existing loopback listeners occupy 18080 and 18081; 18081 belongs to tunnel-client. Do not stop, replace or reassign them. Candidate port 18083 was observed free (not a reservation). Recheck immediately before admitted install.
-- Domain CAA permits letsencrypt.org. The separately named .planned Caddyfile is a source-only candidate, adapted successfully using the target's actual Caddy executable. It has never been imported or activated.
-- The manifest preserves the original project UUID, slug, gtr_prod database and PLANNED status. Existing sample/rehearsal manifests remain unchanged.
+## Observed state, 2026-12-02
 
-## Recommended DNS path
+- ImpressiveHost remains authoritative (ns1–ns4.impressivehost.com). The owner created the API A record at 84.12.76.70, TTL 300. Independent authoritative and recursive DNS readback succeeded on oracle-admin (receipt ff49cd8c663b2d61a736aae9). Apex remains 76.76.21.21 and www remains the Vercel CNAME. DNS alone does not establish HTTPS or production release admission.
+- Existing Caddy 2.11.4 is active on TCP 80/443. Existing loopback listeners on 18080/18081 must remain undisturbed; 18081 is tunnel-client. Candidate loopback port 18083 was observed free (not a reservation).
+- The initially failed Caddy adapter invocation lacked the running service's public VAN_PUBLIC_HOST variable, causing its first site block to be interpreted as global options. Supplying only the validated public hostname yielded a successful offline adaptation of both the existing file and the combined candidate.
+- The full combined adaptation preserved both original routes and all other adapted fields, modulo a bijection of two automatically generated route-group labels. The only additional route matches api.nissangtrauto.co.zw and proxies to 127.0.0.1:18083. No reload, new certificate, or live route was activated. The source file and Caddy PID remained unchanged.
+- Offline qualification used planned snippet source from VAN commit b1b413a2d3cb432f6f2b0fbc1930e63658d5ee10. Target Caddyfile SHA256: 7fce642d342f385c0c28db84d576dbd6fe4e60a5e1e10f7839471e5b9915ef26. Combined temporary configuration SHA256: 8a2bba7c7c08ed3403dfa3aca054a86d674cda8372898e87a589212030e0e7ed.
+- Native offline receipt 1e21a75417ff93f97f68e941; private report /var/lib/dial-gtr-migration/gtr-caddy-integration-saweknxu/result.json, SHA256 45d46eab8d31e2c354275d85b8ccb52c56286d736e34807b50accf53941a5e96. This qualifies the observed on-disk configuration's adaptation, not its equivalence to the entire currently served runtime or a successful reload.
+- Public-IP reservation remains unverified: OCI CLI instance-principal GetPublicIpByIpAddress returned 404 NotAuthorizedOrNotFound on oracle-admin (receipt b447af21ee0ff71af1f52792). No reservation or tenancy configuration was changed. Resolve through authorized OCI ownership, not by replaying a denied action.
+- Project UUID, slug, gtr_prod database and PLANNED status remain unchanged. Existing sample/rehearsal manifests remain unchanged.
 
-Retain ImpressiveHost authoritative DNS and existing Caddy rather than require a paid partial Cloudflare DNS plan or migrate the entire live zone. This choice requires verifying an externally reachable, stable OCI public ingress address for van-trading-core, and the existing Caddy service configuration. Add only an A record named api pointing to that independently verified address, TTL 300 if supported. Do not use a private interface, Tailscale IP, unverified egress IP or Vercel apex IP. Leave the apex and all mail and verification records alone. If the existing public ingress is unsuitable, evaluate a separately approved full Cloudflare DNS migration after complete authoritative-zone export, DNSSEC and mail verification; do not assume a CNAME to a tunnel UUID works for a non-Cloudflare zone.
+## Ingress decision
 
-## Acceptance (not performed)
+Retain ImpressiveHost authoritative DNS and existing Caddy. Preserve existing website, mail, verification, CAA and other records. The owner-created DNS entry is already present; do not recreate or replace it without need. A stable OCI public ingress allocation, successful lifecycle validation, and independently admitted exact production release are still required. Do not expose PostgreSQL or internal service ports. Domain CAA allows Let's Encrypt.
 
-1. Obtain authorized DNS management access and verify the stable public ingress address; confirm public HTTPS and ACME reachability, with no exposure of PostgreSQL or internal service ports.
-2. Reconcile existing service configuration and reserve the planned loopback port; obtain the original release disposition and new scope-bound admission.
-3. Qualify the final gateway, JWT issuer, public URL, callback ingress, project key binding and shared-service isolation for the exact planned manifest.
-4. Integrate the separately reviewed Caddy block through the existing lifecycle, preserving all other sites; test certificate, hostname routing, Realtime, provider contracts and negative cross-project access before production client cutover.
-5. Update every app's exact approved release configuration and verify actual live transactions. Keep rollback evidence. Do not use this document or the PLANNED status as release authority.
+## Remaining acceptance (not performed)
 
-No production database, DNS, Caddy configuration, credentials, ports or routes were modified by this source-only preparation.
+1. Verify stable public ingress allocation through authorized OCI ownership, confirm public HTTPS and ACME reachability, and recheck storage capacity and the exact available loopback port immediately before any admitted install.
+2. Obtain the original release disposition and exact scope-bound admission. Confirm the currently served Caddy runtime, lifecycle and rollback plan against the observed source and refreshed candidate.
+3. Qualify the final gateway, project-specific JWT issuer, public URL, callback ingress, project key binding and shared-service isolation for the exact planned manifest.
+4. Integrate the separately reviewed Caddy block through the existing lifecycle only after admission; preserve all other sites, and verify certificate, hostname routing, Realtime, provider contracts and negative cross-project access before production client cutover.
+5. Update every app's exact approved release configuration, build signed release artifacts and verify actual live transactions and physical devices. Keep rollback evidence.
+
+No production database, Caddy configuration, credentials, listeners or routes were modified by this source-only qualification. Owner DNS creation is separately recorded above. PLANNED is not release authority.
