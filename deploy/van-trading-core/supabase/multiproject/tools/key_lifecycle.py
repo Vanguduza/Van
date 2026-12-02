@@ -7,13 +7,16 @@ existing native owners, followed by actual functional acceptance.
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import hmac
 import json
+import pathlib
 import time
 
 import bootstrap as b
 import shared_storage as storage
+import recovery
 
 
 def _claims(key: str) -> dict:
@@ -103,3 +106,41 @@ def verify_service_renewal(
         "online_rotation_qualified": False,
         "production_deploy_authorized": False,
     }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=pathlib.Path)
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--previous", required=True, type=pathlib.Path)
+    parser.add_argument("--replacement", required=True, type=pathlib.Path)
+    parser.add_argument("--minimum-old-remaining-seconds", required=True, type=int)
+    parser.add_argument("--minimum-new-remaining-seconds", required=True, type=int)
+    parser.add_argument("--out", required=True, type=pathlib.Path)
+    args = parser.parse_args(argv)
+    try:
+        projects, _ = b.render.load_manifest(args.manifest)
+        matched = [p for p in projects if p["slug"] == args.project]
+        if len(matched) != 1:
+            raise ValueError("EXACT_PROJECT_REQUIRED")
+        previous = recovery.load_private_json(args.previous)
+        replacement = recovery.load_private_json(args.replacement)
+        result = verify_service_renewal(
+            matched[0], previous, replacement,
+            minimum_old_remaining_seconds=args.minimum_old_remaining_seconds,
+            minimum_new_remaining_seconds=args.minimum_new_remaining_seconds,
+        )
+        b.render.write_bundle(args.out, {
+            "service-key-renewal-candidate.json":
+                json.dumps(result, sort_keys=True, indent=2, allow_nan=False) + "\n"
+        })
+        print("SERVICE_KEY_RENEWAL_CANDIDATE_VERIFIED_NOT_DEPLOYED")
+        return 0
+    except (ValueError, TypeError, KeyError, OSError, OverflowError, AttributeError):
+        # Never disclose raw inputs, JWTs, signing material or exception messages.
+        print("SERVICE_KEY_RENEWAL_CANDIDATE_REJECTED")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
