@@ -29,6 +29,7 @@ MAX_EDGE_PRIVATE_INPUT_BYTES=32*1024*1024
 NAME=re.compile(r'^[a-z][a-z0-9-]{1,47}$')
 ENV=re.compile(r'^[A-Z][A-Z0-9_]{0,63}$')
 FUNCTION_FIELDS={'name','source','auth','env','net_allow','memory_mb','timeout_ms','cpu_ms','allow_service_role'}
+CALLBACK_FIELDS={'methods','handler_source_sha256','contract_id','required_env'}
 RESERVED={'SUPABASE_URL','SUPABASE_PUBLIC_URL','SUPABASE_ANON_KEY','SUPABASE_SERVICE_ROLE_KEY','DIAL_PROJECT_ID'}
 
 
@@ -95,9 +96,50 @@ def origins_checked(origins):
     return origins
 
 
+def callback_routes(descriptors):
+    """Explicit transport declarations for independently authenticated handlers.
+
+    A provider callback may lack a Supabase API key. The exact route injects
+    ONLY the public anon credential and removes caller Authorization. The
+    pinned handler, not this gateway, must authenticate its own signature or
+    challenge. This compiler neither proves provider authentication nor admits
+    any real callback; the existing native release boundary must do that.
+    """
+    routes={}
+    for f in descriptors:
+        if not isinstance(f,dict) or 'callback_ingress' not in f:continue
+        policy=f['callback_ingress']
+        name=f.get('name')
+        if not isinstance(name,str) or not NAME.fullmatch(name) or name in routes or f.get('auth')!='apikey':
+            raise ValueError('EDGE_CALLBACK_REQUIRES_EXPLICIT_ANON_TRANSPORT')
+        if not isinstance(policy,dict) or set(policy)!=CALLBACK_FIELDS:
+            raise ValueError('EDGE_CALLBACK_CONTRACT_FIELDS_INVALID')
+        if policy['methods'] not in (['POST'],['GET','POST']):
+            raise ValueError('EDGE_CALLBACK_METHODS_INVALID')
+        if not isinstance(policy['contract_id'],str) or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{2,63}',policy['contract_id']):
+            raise ValueError('EDGE_CALLBACK_CONTRACT_ID_REQUIRED')
+        source=f.get('source')
+        if not isinstance(source,str) or policy['handler_source_sha256']!=hashlib.sha256(source.encode()).hexdigest():
+            raise ValueError('EDGE_CALLBACK_EXACT_HANDLER_DIGEST_REQUIRED')
+        env=f.get('env')
+        required=policy['required_env']
+        if (not isinstance(env,dict) or not isinstance(required,list) or not 1<=len(required)<=8
+            or any(not isinstance(k,str) or not ENV.fullmatch(k) or k in RESERVED for k in required)
+            or len(required)!=len(set(required))
+            or any(not isinstance(env.get(k),str) or not env[k].strip() for k in required)):
+            raise ValueError('EDGE_CALLBACK_REQUIRED_PROVIDER_CONFIGURATION_MISSING')
+        if any('ALLOW_UNVERIFIED_LOCAL' in k for k in env):
+            raise ValueError('EDGE_CALLBACK_LOCAL_BYPASS_FLAG_FORBIDDEN')
+        routes[name]=dict(policy)
+    return routes
+
+
 def function(p,credentials,descriptor,api_url):
-    if not isinstance(descriptor,dict) or set(descriptor)!=FUNCTION_FIELDS:raise ValueError('EDGE_FUNCTION_FIELDS_INVALID')
+    if not isinstance(descriptor,dict) or set(descriptor) not in (FUNCTION_FIELDS,FUNCTION_FIELDS|{'callback_ingress'}):
+        raise ValueError('EDGE_FUNCTION_FIELDS_INVALID')
+    callback_routes([descriptor])
     f=dict(descriptor)
+    f.pop('callback_ingress',None)
     if not isinstance(f['name'],str) or not NAME.fullmatch(f['name']):raise ValueError('EDGE_FUNCTION_NAME_INVALID')
     if not isinstance(f['source'],str) or not 1<=len(f['source'].encode())<=1048576 or '\0' in f['source']:
         raise ValueError('EDGE_BUNDLED_SOURCE_INVALID')
@@ -166,7 +208,7 @@ def registry(projects,credentials,shared,functions,api_endpoints,allowed_origins
     return out
 
 
-def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functions:9000'):
+def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functions:9000',*,callbacks=None):
     st.validate_credential_keys(p,credentials);st.strong_secret(gateway_key)
     if not re.fullmatch(r'[A-Za-z0-9_-]{48,128}',gateway_key):raise ValueError('EDGE_INGRESS_SECRET_INVALID')
     if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*:[1-9][0-9]{0,4}',upstream) or int(upstream.rsplit(':',1)[1])>65535:
@@ -192,7 +234,32 @@ def gateway(p,credentials,gateway_key,api_url,base_config=None,upstream='functio
         '        proxy_set_header X-Forwarded-Prefix "";','        proxy_set_header X-Dial-Edge-Health "";',
         '        client_max_body_size 1m;','        proxy_connect_timeout 5s;','        proxy_read_timeout 15s;',
         '        proxy_pass http://'+upstream+'/;', '    }']
-    return text.replace(marker,'\n'.join(lines),1)
+    callback_lines=[]
+    if callbacks is not None:
+        if not isinstance(callbacks,dict) or len(callbacks)>32:
+            raise ValueError('EDGE_CALLBACK_ROUTES_INVALID')
+        for name,policy in sorted(callbacks.items()):
+            if (not isinstance(name,str) or not NAME.fullmatch(name) or not isinstance(policy,dict)
+                or set(policy)!=CALLBACK_FIELDS or policy['methods'] not in (['POST'],['GET','POST'])
+                or not isinstance(policy['handler_source_sha256'],str)
+                or not re.fullmatch(r'[a-f0-9]{64}',policy['handler_source_sha256'])
+                or not isinstance(policy['contract_id'],str)
+                or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{2,63}',policy['contract_id'])):
+                raise ValueError('EDGE_CALLBACK_ROUTES_INVALID')
+            # Exact callback location only; no general missing-key fallback.
+            # Preserve signature headers and the original body/query untouched.
+            methods='|'.join(policy['methods'])
+            callback_lines.extend([
+                '    location = /functions/v1/'+name+' {',
+                '        if ($request_method !~ "^(?:'+methods+')$") { return 405; }',
+                *lines[1:-2],
+                '        proxy_set_header apikey '+credentials['anon_key']+';',
+                '        proxy_set_header Authorization "";',
+                '        proxy_pass http://'+upstream+'/'+name+';',
+                '    }',
+                '    location ^~ /functions/v1/'+name+'/ { return 404; }',
+            ])
+    return text.replace(marker,'\n'.join(callback_lines+lines),1)
 
 
 def overlay(*, target_platform='linux/amd64', donor_idle_timeout_ms=None):
@@ -228,9 +295,11 @@ def compile_bundle(projects,private,base_gateways=None,*,target_platform='linux/
         'shared-edge.compose.env':'DIAL_EDGE_REGISTRY_SHA256='+digest+'\n'}
     for p in st.validate_projects(projects):
         pid=p['project_uuid']
-        outputs[p['slug']+'.nginx.conf']=gateway(p,private['credentials'][pid],private['shared']['gateway_keys'][pid],private['api_endpoints'][pid],None if base_gateways is None else base_gateways[pid])
+        outputs[p['slug']+'.nginx.conf']=gateway(p,private['credentials'][pid],private['shared']['gateway_keys'][pid],private['api_endpoints'][pid],None if base_gateways is None else base_gateways[pid],callbacks=callback_routes(private['functions'][pid]))
     outputs['edge-candidate.json']=json.dumps({'kind':'EDGE_PRIVATE_CANDIDATE_NOT_DEPLOYED','registry_sha256':digest,
         'project_uuids':[p['project_uuid'] for p in projects],'edge_runtime_services_added':0,'postgres_servers_added':0,
+        'callback_transport_contracts':{p['project_uuid']:callback_routes(private['functions'][p['project_uuid']]) for p in projects},
+        'provider_authentication_qualified':False,
         'production_deploy_authorized':False,'upstream_version':VERSION if target_platform=='linux/amd64' else '1.77.9',
         'upstream_source_commit':SOURCE_COMMIT if target_platform=='linux/amd64' else None,
         'files':{n:hashlib.sha256(t.encode()).hexdigest() for n,t in outputs.items()}},indent=2,sort_keys=True)+'\n'
