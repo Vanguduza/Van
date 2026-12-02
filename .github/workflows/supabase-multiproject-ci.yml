@@ -93,7 +93,23 @@ jobs:
 
           with open(sys.argv[1], encoding="utf-8") as source:
               result = json.load(source)
-          if (result["state"] != "PASS" or result["check_count"] != 101
+          required_lifecycle_checks = {
+              "fixture-project_native_login_with_expected_public_key_lifetime",
+              "nissan-gtr_native_login_with_expected_public_key_lifetime",
+              "fixture_service_renewal_metadata_valid",
+              "fixture_old_key_exact_gateway_binding",
+              "fixture_renewed_gateway_configuration",
+              "fixture_original_gateway_stopped",
+              "fixture_renewed_service_apikey_works",
+              "fixture_old_service_apikey_removed",
+              "fixture_existing_user_session_and_public_key_survive_renewal",
+              "fixture_old_service_bearer_not_revoked_before_expiry",
+              "fixture_renewed_service_bearer_cannot_cross_project",
+          }
+          checks = result["checks"]
+          if (result["state"] != "PASS" or result["check_count"] != 112
+                  or len(checks) != 112 or len(set(checks)) != 112
+                  or not required_lifecycle_checks.issubset(checks)
                   or result["runtime_architecture"] != "aarch64"
                   or not result["cleanup_completed"] or result["production_changes"]):
               raise SystemExit("Native rehearsal evidence did not meet the fixture contract")
