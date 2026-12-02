@@ -211,6 +211,55 @@ class EdgeContracts(unittest.TestCase):
             with j.open('wb') as stream:stream.truncate(e.MAX_EDGE_PRIVATE_INPUT_BYTES+1)
             with self.assertRaisesRegex(ValueError,'SIZE_INVALID'):e.load_edge_private_json(j)
 
+    def callback_descriptor(self):
+        p=self.ps[0];uid=p['project_uuid']
+        f=copy.deepcopy(self.functions[uid][0]);f['auth']='apikey'
+        f['callback_ingress']={'methods':['POST'],'handler_source_sha256':hashlib.sha256(f['source'].encode()).hexdigest(),
+            'contract_id':'synthetic-hmac-v1','required_env':['CANARY']}
+        return p,uid,f
+
+    def test_callback_exact_route_only_injects_anon_transport(self):
+        p,uid,f=self.callback_descriptor();self.functions[uid]=[f]
+        outputs=e.compile_bundle(self.ps,self.private)
+        config=outputs[p['slug']+'.nginx.conf']
+        first=config.split('    location = /functions/v1/identify {',1)[1].split('    location ^~ /functions/v1/identify/',1)[0]
+        self.assertIn('proxy_set_header apikey '+self.credentials[uid]['anon_key']+';',first)
+        self.assertIn('proxy_set_header Authorization "";',first)
+        self.assertNotIn(self.credentials[uid]['service_role_key'],first)
+        self.assertIn('proxy_pass http://functions:9000/identify;',first)
+        self.assertIn('if ($request_method !~ "^(?:POST)$") { return 405; }',first)
+        self.assertIn('location ^~ /functions/v1/identify/ { return 404; }',config)
+        other=next(q for q in self.ps if q!=p)
+        self.assertNotIn('location = /functions/v1/identify',outputs[other['slug']+'.nginx.conf'])
+        generic=config.split('    location ^~ /functions/v1/ {',1)[1]
+        self.assertNotIn('proxy_set_header apikey',generic)
+        receipt=json.loads(outputs['edge-candidate.json'])
+        self.assertFalse(receipt['provider_authentication_qualified'])
+        self.assertFalse(receipt['production_deploy_authorized'])
+        self.assertEqual(receipt['callback_transport_contracts'][uid]['identify'],f['callback_ingress'])
+        registry=json.loads(outputs['registry.json'])
+        record=next(q for q in registry['projects'] if q['project_uuid']==uid)['functions'][0]
+        self.assertEqual(record['auth'],'apikey')
+        self.assertNotIn('callback_ingress',record)
+
+    def test_callback_refuses_changed_source_privileged_transport_and_unverified_local_flags(self):
+        p,uid,f=self.callback_descriptor()
+        for change in ('source','auth','required_env','methods','flag','contract'):
+            bad=copy.deepcopy(f)
+            if change=='source':bad['source']+=' '
+            if change=='auth':bad['auth']='service_role'
+            if change=='required_env':bad['env']['CANARY']=' '
+            if change=='methods':bad['callback_ingress']['methods']=['POST','DELETE']
+            if change=='flag':bad['env']['PROVIDER_ALLOW_UNVERIFIED_LOCAL']='0'
+            if change=='contract':bad['callback_ingress']['contract_id']='bad;value'
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                e.function(p,self.credentials[uid],bad,self.api[uid])
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                e.gateway(p,self.credentials[uid],self.shared['gateway_keys'][uid],self.api[uid],callback_descriptors=[bad])
+        self.assertRaises(ValueError,e.callback_routes,[f,f])
+        f['callback_ingress']['methods']=['GET','POST']
+        self.assertEqual(e.callback_routes([f])['identify']['methods'],['GET','POST'])
+
     def test_direct_cli_denies_nonprivate_json(self):
         with tempfile.TemporaryDirectory() as td:
             root=pathlib.Path(td);m=root/'projects.json';j=root/'input.json'
