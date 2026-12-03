@@ -28,13 +28,22 @@ def validate_hook(raw):
         raise ValueError('GTR_EXACT_APP_HOOK_SOURCE_REQUIRED')
     return raw.decode('utf-8')
 
+def exact_projects(projects):
+    if len(projects)!=2 or sorted(p['slug'] for p in projects)!=['fixture-project','nissan-gtr']:
+        raise ValueError('EXACT_TWO_DISTINCT_FIXTURE_PROJECTS_REQUIRED')
+    result=[dict(g.PROJECT) if p['slug']=='nissan-gtr' else dict(p) for p in projects]
+    for field in ('slug','database','project_uuid','hostname','loopback_port'):
+        if len({p[field] for p in result})!=2:
+            raise ValueError('FIXTURE_PROJECT_COLLISION_'+field)
+    return result
+
 class GTRHookRehearsal(Rehearsal):
     def __init__(self,args):
         super().__init__(args)
         self.check('network_namespace_has_only_loopback',
                    set(os.listdir('/sys/class/net'))=={'lo'})
-        self.projects[0]=dict(g.PROJECT)
-        p=self.projects[0];s=self.secret[p['slug']]
+        self.projects=exact_projects(self.projects)
+        p=next(p for p in self.projects if p['slug']=='nissan-gtr');s=self.secret[p['slug']]
         self.keys[p['slug']]={
             'anon':b.token(p,s['jwt'],'anon',public_anon_days=365),
             'service_role':b.token(p,s['jwt'],'service_role')}
@@ -49,7 +58,7 @@ class GTRHookRehearsal(Rehearsal):
 
     def setup(self):
         super().setup()
-        p=self.projects[0];slug=p['slug'];s=self.secret[slug];ep=self.endpoints[slug]
+        p=next(p for p in self.projects if p['slug']=='nissan-gtr');slug=p['slug'];s=self.secret[slug];ep=self.endpoints[slug]
         self.check('exact_gtr_project_identity',p==g.PROJECT)
         self.sql(validate_hook(SQL.read_bytes()),db=p['database'])
         self.sql(g.hook_grants_sql(p),db=p['database'])
@@ -83,7 +92,7 @@ class GTRHookRehearsal(Rehearsal):
         self.wait_http(proc,ep['api'],'/auth/v1/health',{'Host':p['hostname'],'apikey':self.keys[slug]['anon']})
 
     def exercise(self):
-        p,neighbor=self.projects;slug=p['slug'];service=self.keys[slug]['service_role']
+        p=next(p for p in self.projects if p['slug']=='nissan-gtr');neighbor=next(p for p in self.projects if p['slug']=='fixture-project');slug=p['slug'];service=self.keys[slug]['service_role']
         pw=secrets.token_urlsafe(32)
         self.check('empty_fixture_auth',self.sql('SELECT count(*) FROM auth.users',db=p['database']).stdout.strip()=='0')
         code,body=self.api(p,'/auth/v1/signup','POST',{'email':'public@fixture.invalid','password':pw})
