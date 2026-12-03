@@ -47,7 +47,7 @@ jobs:
           trap 'rm -rf "$build_dir"' EXIT
           mkdir -p "$build_dir/source/tests"
           cp -r "$SUPABASE_SOURCE/tools" "$SUPABASE_SOURCE/projects.rehearsal.json" "$build_dir/source/"
-          cp "$SUPABASE_SOURCE/tests/rehearse_native.py" "$build_dir/source/tests/"
+          cp "$SUPABASE_SOURCE/tests/rehearse_native.py" "$SUPABASE_SOURCE/tests/rehearse_gtr_auth_gateway.py" "$build_dir/source/tests/"
           cat > "$build_dir/Dockerfile" <<'DOCKERFILE'
           ARG POSTGRES_IMAGE
           ARG AUTH_IMAGE
@@ -113,6 +113,26 @@ jobs:
                   or result["runtime_architecture"] != "aarch64"
                   or not result["cleanup_completed"] or result["production_changes"]):
               raise SystemExit("Native rehearsal evidence did not meet the fixture contract")
+          PYTHON
+
+      - name: Rehearse GTR browser Auth gateway with native Nginx
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/supabase-evidence"
+          docker run --rm --network none --memory 128m --cpus 1 --pids-limit 64 \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=16m,mode=1777 \
+            --mount "type=bind,src=$evidence,dst=/output" \
+            --entrypoint /usr/bin/python3 supabase-ci-fixture \
+            /fixture-source/tests/rehearse_gtr_auth_gateway.py --report /output/gtr-auth-gateway.json
+          sudo chmod a+r "$evidence/gtr-auth-gateway.json"
+          python3 - "$evidence/gtr-auth-gateway.json" <<'PYTHON'
+          import json,sys
+          with open(sys.argv[1]) as f:
+              r=json.load(f)
+          assert r["status"]=="PASS_NATIVE_NGINX_ROUTING_FIXTURE"
+          assert r["check_count"]==len(set(r["checks"]))==18
+          assert r["cleanup_completed"] and not r["real_gotrue"] and not r["production_effects"]
           PYTHON
 
       - name: Upload native rehearsal evidence
