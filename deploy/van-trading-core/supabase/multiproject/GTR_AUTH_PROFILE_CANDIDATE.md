@@ -23,3 +23,12 @@ GoTrue startup, signup hook execution, email/phone confirmation, provider tokens
 redirect/nonce/PKCE behavior, callback header isolation, complete composed
 shared gateway, and public TLS still require independent verification. Keep
 production signup and browser callbacks closed until those gates are satisfied.
+
+The separate native GoTrue hook fixture uses the exact signup-hook SQL extracted
+from application candidate 51dd1caa (full SQL SHA-256
+0eac04fa468b68cbb08b99521ee5b72b94947ed66435a909de368f65b181b753).
+It extends, rather than replaces, the original 112-check isolation and 18-check
+Nginx rehearsals. The fixture runs with no external network and synthetic
+provider inputs, and exercises actual public signup refusal, untrusted metadata,
+authorized provisioning, password login and RLS isolation. It does not qualify
+live OAuth tokens, notifications, first-use activation or production admission.

@@ -47,7 +47,7 @@ jobs:
           trap 'rm -rf "$build_dir"' EXIT
           mkdir -p "$build_dir/source/tests"
           cp -r "$SUPABASE_SOURCE/tools" "$SUPABASE_SOURCE/projects.rehearsal.json" "$build_dir/source/"
-          cp "$SUPABASE_SOURCE/tests/rehearse_native.py" "$SUPABASE_SOURCE/tests/rehearse_gtr_auth_gateway.py" "$build_dir/source/tests/"
+          cp "$SUPABASE_SOURCE/tests/rehearse_native.py" "$SUPABASE_SOURCE/tests/rehearse_gtr_auth_gateway.py" "$SUPABASE_SOURCE/tests/rehearse_gtr_gotrue_hook.py" "$SUPABASE_SOURCE/tests/gtr_signup_hook_fixture.sql" "$build_dir/source/tests/"
           cat > "$build_dir/Dockerfile" <<'DOCKERFILE'
           ARG POSTGRES_IMAGE
           ARG AUTH_IMAGE
@@ -133,6 +133,40 @@ jobs:
           assert r["status"]=="PASS_NATIVE_NGINX_ROUTING_FIXTURE"
           assert r["check_count"]==len(set(r["checks"]))==18
           assert r["cleanup_completed"] and not r["real_gotrue"] and not r["production_effects"]
+          PYTHON
+
+      - name: Rehearse exact GTR signup hook with native GoTrue
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/supabase-evidence"
+          docker run --rm --network none --memory 768m --cpus 1 --pids-limit 256 \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=384m,mode=1777 \
+            --mount "type=bind,src=$evidence,dst=/output" \
+            --entrypoint /usr/bin/python3 supabase-ci-fixture \
+            /fixture-source/tests/rehearse_gtr_gotrue_hook.py \
+            --pg-bin /nix/var/nix/profiles/default/bin --pg-lib /tmp/emptylib \
+            --auth-bin /fixture-bin/auth --rest-bin /fixture-bin/postgrest \
+            --report /output/gtr-gotrue-hook.json
+          sudo chmod a+r "$evidence/gtr-gotrue-hook.json"
+          python3 - "$evidence/gtr-gotrue-hook.json" <<'PYTHON'
+          import json,sys
+          with open(sys.argv[1]) as f:
+              r=json.load(f)
+          required={"network_namespace_has_only_loopback","exact_gtr_project_identity",
+                    "canonical_hook_grants_installed","real_gotrue_profile_started",
+                    "real_gtr_gateway_configuration","public_email_signup_hook_denied",
+                    "user_metadata_cannot_bypass_hook","rejected_signups_created_no_users",
+                    "anon_cannot_provision","neighbor_service_cannot_provision",
+                    "server_provisioned_user_created","server_metadata_persisted",
+                    "provisioned_password_login","gtr_profile_rls_owner_insert",
+                    "gtr_profile_rls_owner_read","gtr_profile_cross_tenant_denied",
+                    "neighbor_auth_remains_empty","only_one_gtr_fixture_user"}
+          assert r["state"]=="PASS" and required.issubset(r["checks"])
+          assert r["check_count"]==len(set(r["checks"]))
+          assert r["runtime_architecture"]=="aarch64" and r["cleanup_completed"]
+          assert r["exact_application_hook_sha256"]=="0eac04fa468b68cbb08b99521ee5b72b94947ed66435a909de368f65b181b753"
+          assert r["synthetic_providers"] and not r["real_provider_acceptance"] and not r["production_changes"]
           PYTHON
 
       - name: Upload native rehearsal evidence
