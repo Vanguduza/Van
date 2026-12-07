@@ -1,5 +1,15 @@
 # ARM64 multi-project Supabase — read-only release preflight
 
+> **Historical record, November 8, 2026.** The PostgreSQL version, capacity,
+> image availability, source identity and donor configuration described here
+> are historical observations, not the current maintenance baseline.
+> See [current native baseline](CURRENT_NATIVE_BASELINE_2026-12-07.md)
+> for independently verified December 7 facts. The original release evidence
+> and disposition are retained unchanged. This record neither grants new
+> authorization nor requires a discontinued orchestration service for ordinary
+> Supabase operation.
+
+
 **Disposition: preparation advanced; live canary activation is still not authorized.** This checkpoint adds a deterministic read-only gate for source and target compatibility without changing production PostgreSQL, Docker, systemd, tenant credentials, Auth, Storage or the original stopped canary operation. It is not Root-signed release admission, an approval to use a different execution channel, or a synthetic claim of runtime readiness.
 
 ## Source and execution
