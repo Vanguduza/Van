@@ -4,7 +4,15 @@
 
 The original `vati-supabase.service` starts the two donor Compose files with `up -d --remove-orphans`. Launching additional project services outside that same startup model can cause a later service start to remove those legitimate services. Docker documents that `--remove-orphans` removes services not present in the selected Compose model. The new source compiler therefore binds start AND stop to one complete set of the existing installation's files, project name and local Docker socket.
 
-This is an extension of the **same unit and same Compose installation**, not another systemd manager, worker ledger, deployment authority or Supabase stack. Existing DIAL Root remains the only production execution/admission owner. No service was installed, started, stopped or reloaded by this compiler's tests.
+This is an extension of the **same unit and same Compose installation**, not another systemd manager, worker ledger, deployment authority or Supabase stack. No service was installed, started, stopped or reloaded by this compiler's tests.
+
+## Native administration and runtime independence — owner policy, 2026-12-07
+
+The existing Supabase installation operates through its native Docker Compose and systemd lifecycle. Ordinary maintenance of that installation does not depend on DIAL, Hermes, DDS, REA, a mission scheduler, or a remote deployment orchestration service. Owner-authorized, authenticated host administration through TetherBound is the selected route for independently permitted maintenance.
+
+A maintenance action must have an explicit, bounded owner instruction, a permitted target host and operation, exact observed source and runtime identities, a verified recovery point proportional to the change, and independently observed post-change evidence. Preserve existing tenant isolation, database access controls, credential and encryption-key custody, service identities, and native startup/shutdown behavior. Keep a private record of the operation and recover or reconcile uncertain outcomes; do not silently combine unrelated mutations.
+
+This clarification applies to routine maintenance of the existing installation, including the separately authorized PostgreSQL minor-version update on 2026-12-07. It is not a new execution credential or a change to the enforced admission, approval, or trust bindings for an operation. Multi-project release conversion and publication retain their applicable operation-specific authorization and qualification requirements below. Replacing a retired release authority requires an independently authorized transition that preserves those controls; this document does not authorize an earlier non-admitted effect or change its disposition. No runtime service needs DIAL to remain available.
 
 ## Staged compiler contract
 

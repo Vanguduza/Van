@@ -126,6 +126,36 @@ def evaluate(facts: object) -> dict:
     canary_keys = ("exact_tested_product_source", "target_name_and_cpu", "exact_original_compose_and_unit", "existing_compose_healthy", "original_database_set_preserved", "no_namespace_collisions", "pg17_supported", "standard_api_roles_match", "existing_image_architecture_matches", "backup_verified_and_available_offhost", "auth_rest_candidate_disk_floor", "auth_rest_candidate_memory_floor", "db_connection_capacity_nonnegative", "bootstrap_privilege_and_hba_visibility", "no_live_canary_refusal_remaining", "operator_release_receipt")
     canary_blockers = [k for k in canary_keys if not checks[k]]
     full_blockers = [k for k, passed in checks.items() if not passed]
+    # Preserve the exact historical admission comparison and all existing gates.
+    # Report the cause of a failed comparison separately so a documented maintenance
+    # change is not misdiagnosed as an unsupported PostgreSQL version.
+    historical_identity_keys = (
+        "exact_tested_product_source", "exact_original_compose_and_unit",
+        "backup_verified_and_available_offhost",
+    )
+    release_evidence_keys = (
+        "no_live_canary_refusal_remaining", "operator_release_receipt",
+        "candidate_arm64_images_admitted",
+    )
+    historical_identity_blockers = [k for k in historical_identity_keys if not checks[k]]
+    release_evidence_blockers = [k for k in release_evidence_keys if not checks[k]]
+    technical_observation_blockers = [
+        k for k in full_blockers
+        if k not in historical_identity_keys and k not in release_evidence_keys
+    ]
+    # These are evidence categories, not alternative authorization routes.
+    # Installation and live coexistence are transition outcome observations.
+    # Keep them in the existing full-service blocker list until observed.
+    transition_outcome_keys = (
+        "canonical_lifecycle_installed", "real_target_full_service_coexistence",
+    )
+    transition_outcome_observations_pending = [
+        k for k in transition_outcome_keys if not checks[k]
+    ]
+    pretransition_technical_observation_blockers = [
+        k for k in technical_observation_blockers
+        if k not in transition_outcome_keys
+    ]
     return {
         "schema_version": 1,
         "kind": "READ_ONLY_MULTIPROJECT_PREFLIGHT_NOT_QUALIFICATION",
@@ -136,6 +166,18 @@ def evaluate(facts: object) -> dict:
         "checks": checks,
         "auth_rest_canary_blockers": canary_blockers,
         "full_service_blockers": full_blockers,
+        "historical_identity_blockers": historical_identity_blockers,
+        "release_evidence_blockers": release_evidence_blockers,
+        "technical_observation_blockers": technical_observation_blockers,
+        "pretransition_technical_observation_blockers": pretransition_technical_observation_blockers,
+        "transition_outcome_observations_pending": transition_outcome_observations_pending,
+        "phase_classification_is_not_authorization": True,
+        "historical_reference": {
+            "source_sha": EXPECTED_PRODUCT_SOURCE_SHA,
+            "donor": dict(EXPECTED_DONOR),
+            "backup_cipher_sha256": EXPECTED_VERIFIED_BACKUP_SHA,
+        },
+        "historical_reference_requires_requalification_on_drift": True,
         "canary_technically_ready": not canary_blockers,
         "full_service_technically_ready": not full_blockers,
         "canary_activation_authorized": False,

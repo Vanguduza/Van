@@ -114,6 +114,54 @@ class TargetAdmissionTests(unittest.TestCase):
             self.assertIn(gate,actual)
         self.assertNotIn('candidate_arm64_images_admitted',self.eval()['auth_rest_canary_blockers'])
 
+    def test_drift_is_classified_without_removing_historical_or_authority_gates(self):
+        self.data['target']['base_git_blob']='fb1946c770de3dd7522fec4424deefb5ca1b681e'
+        self.data['governance']['source_sha']='e06ff9d308747af1be803617772ca10e98c62057'
+        self.data['postgres']['server_version_num']=170012
+        self.data['postgres']['max_replication_slots']=6
+        r=self.eval()
+        self.assertTrue(r['checks']['pg17_supported'])
+        self.assertTrue(r['checks']['realtime_slot_reserve'])
+        self.assertEqual(set(r['historical_identity_blockers']),{
+            'exact_tested_product_source','exact_original_compose_and_unit'})
+        self.assertIn('operator_release_receipt',r['release_evidence_blockers'])
+        self.assertIn('no_live_canary_refusal_remaining',r['release_evidence_blockers'])
+        self.assertIn('canonical_lifecycle_installed',r['technical_observation_blockers'])
+        for k in r['historical_identity_blockers']+r['release_evidence_blockers']:
+            self.assertIn(k,r['full_service_blockers'])
+        self.assertFalse(r['release_authorized'])
+        self.assertFalse(r['canary_activation_authorized'])
+
+    def test_all_failed_gates_are_classified_exactly_once(self):
+        r=self.eval()
+        groups=r['historical_identity_blockers']+r['release_evidence_blockers']+r['technical_observation_blockers']
+        self.assertEqual(sorted(groups),sorted(r['full_service_blockers']))
+        self.assertEqual(len(groups),len(set(groups)))
+        self.assertEqual(r['historical_reference']['source_sha'],a.EXPECTED_PRODUCT_SOURCE_SHA)
+        self.assertTrue(r['historical_reference_requires_requalification_on_drift'])
+
+    def test_transition_evidence_not_confused_with_pretransition_faults(self):
+        r=self.eval()
+        pending=r['transition_outcome_observations_pending']
+        self.assertEqual(set(pending),{
+            'canonical_lifecycle_installed','real_target_full_service_coexistence'})
+        self.assertEqual(sorted(pending+r['pretransition_technical_observation_blockers']),
+                         sorted(r['technical_observation_blockers']))
+        self.assertTrue(all(k in r['full_service_blockers'] for k in pending))
+        self.assertFalse(r['release_authorized'])
+        self.assertTrue(r['phase_classification_is_not_authorization'])
+
+    def test_phase_classification_preserves_release_and_technical_checks(self):
+        self.data['governance']['canonical_lifecycle_installed']=True
+        self.data['governance']['full_target_service_coexistence_tested']=True
+        r=self.eval()
+        self.assertEqual(r['transition_outcome_observations_pending'],[])
+        self.assertIn('operator_release_receipt',r['full_service_blockers'])
+        self.assertIn('no_live_canary_refusal_remaining',r['full_service_blockers'])
+        self.assertIn('realtime_slot_reserve',r['pretransition_technical_observation_blockers'])
+        self.assertFalse(r['canary_activation_authorized'])
+        self.assertFalse(r['release_authorized'])
+
     def test_wrong_kind_refused(self):
         self.data['observation_class']='SIGNED_OWNER_RELEASE'
         with self.assertRaises(a.SnapshotError):self.eval()
