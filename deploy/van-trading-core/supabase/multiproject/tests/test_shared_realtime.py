@@ -170,7 +170,7 @@ class RealtimeContracts(unittest.TestCase):
         for upstream in ('http://evil:4000','realtime:0','realtime:65536','realtime:4000;bad'):
             with self.subTest(upstream=upstream),self.assertRaises(ValueError):rt.gateway(self.p,self.c['anon_key'],self.c['service_role_key'],upstream)
     def test_overlay_refuses_unpatched_and_mutable_images(self):
-        for image in (rt.BASE_AMD64_IMAGE,'supabase/realtime:v2.152.0','supabase/realtime:latest'):
+        for image in (rt.BASE_AMD64_IMAGE,rt.BASE_ARM64_IMAGE,'mirror.invalid/realtime@'+rt.BASE_ARM64_IMAGE.rsplit('@',1)[1],'mirror.invalid/realtime@'+rt.BASE_AMD64_IMAGE.rsplit('@',1)[1],'supabase/realtime:v2.152.0','supabase/realtime:latest'):
             with self.subTest(image=image),self.assertRaises(ValueError):rt.overlay(image)
         text=rt.overlay('registry.invalid/dial/realtime@sha256:'+'1'*64)
         self.assertEqual(re.findall(r'^  ([a-z0-9_-]+):$',text,re.MULTILINE),['realtime'])
