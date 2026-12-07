@@ -4,6 +4,8 @@ WORKDIR /opt/dial-project-admin
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY server.mjs admission.mjs health.mjs ./
+# Only public application source and lock metadata; private registry stays outside image.
+RUN chmod 0644 package.json package-lock.json server.mjs admission.mjs health.mjs
 ENV NODE_ENV=production NODE_OPTIONS=--max-old-space-size=128
 USER node
 EXPOSE 9090

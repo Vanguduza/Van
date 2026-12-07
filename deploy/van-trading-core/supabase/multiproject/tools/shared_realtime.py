@@ -21,6 +21,7 @@ import shared_storage as storage
 VERSION='2.152.0'
 SOURCE_COMMIT='c8b27c7a37a5c60fee5b5a11632231d8e2c0a8c9'
 BASE_AMD64_IMAGE='supabase/realtime@sha256:6769b99a2a9d2e028f1bce6e99d9e9ef5ac0b8141c53f2c8bdc1e9eb3a952cc9'
+BASE_ARM64_IMAGE='supabase/realtime@sha256:3ffe20e5d54782b1f34514d04f9c62d9bc95340d2cf6e69548d25df364b0bf69'
 SCHEMA_SHA256='1c03ab307e3df0799040e839cf696a9e316a2c432c42c85a2135b57764ba2efe'
 CONTROL_DB='dial_realtime_control'
 CONTROL_ROLE='dial_realtime_registry'
@@ -220,7 +221,7 @@ def gateway(p: dict,anon: str,service: str,upstream='realtime:4000',*,base_confi
 
 def overlay(qualified_image: str) -> str:
     if not re.fullmatch(r'[a-z0-9./_-]+@sha256:[a-f0-9]{64}',qualified_image):raise ValueError('REALTIME_PATCHED_IMAGE_DIGEST_REQUIRED')
-    if qualified_image==BASE_AMD64_IMAGE:raise ValueError('UPSTREAM_IMAGE_LACKS_TENANT_SLOT_PATCH')
+    if qualified_image.rsplit('@',1)[1] in {image.rsplit('@',1)[1] for image in (BASE_AMD64_IMAGE,BASE_ARM64_IMAGE)}:raise ValueError('UPSTREAM_IMAGE_LACKS_TENANT_SLOT_PATCH')
     return '\n'.join(['# CANDIDATE ONLY: requires independently qualified patched image.','services:','  realtime:',
         f'    image: "{qualified_image}"','    env_file:','      - /etc/dial-supabase/shared-realtime/realtime.env',
         '    environment:','      DB_USER: "dial_realtime_registry"','      DB_NAME: "dial_realtime_control"',

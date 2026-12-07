@@ -211,6 +211,8 @@ class AdministrationContracts(unittest.TestCase):
         self.assertEqual(set(allowed[1:]),{'!Dockerfile','!package.json','!package-lock.json','!server.mjs','!admission.mjs','!health.mjs'})
         docker=(BASE/'admin/Dockerfile').read_text()
         self.assertIn('USER node',docker)
+        self.assertIn('RUN chmod 0644 package.json package-lock.json server.mjs admission.mjs health.mjs',docker)
+        self.assertLess(docker.index('RUN chmod 0644'),docker.index('USER node'))
         self.assertIn('npm ci --omit=dev --ignore-scripts',docker)
         self.assertIn('@sha256:',docker)
     def test_static_assets_cannot_fall_through_to_next_data(self):

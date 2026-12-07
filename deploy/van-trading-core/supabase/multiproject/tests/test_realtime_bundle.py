@@ -81,6 +81,8 @@ class RealtimeBundleContracts(unittest.TestCase):
     def test_container_recipe_is_pinned_and_unprivileged(self):
         text=(BASE/'realtime-image/Dockerfile').read_text()
         self.assertIn('FROM '+rt.BASE_AMD64_IMAGE,text)
+        arm=(BASE/'realtime-image/Dockerfile.arm64').read_text()
+        self.assertEqual(arm,text.replace(rt.BASE_AMD64_IMAGE,rt.BASE_ARM64_IMAGE))
         self.assertIn('USER nobody',text)
         self.assertNotIn('RUN apk',text);self.assertNotIn('apt-get',text)
         self.assertNotIn('latest',text)
