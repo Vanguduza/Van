@@ -1,5 +1,8 @@
 # Edge Functions native qualification — 4 November 2026
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 ## Verdict and exact scope
 
 **PASS: 185 Python tests, 209 real-service checks, and 16 Docker Compose configuration/model checks.** Zero test failures/errors/skips in the final unit suite. This advances the isolated multi-project candidate beyond shared Realtime without changing the existing architecture.
