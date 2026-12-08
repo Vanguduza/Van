@@ -14,6 +14,12 @@ A maintenance action must have an explicit, bounded owner instruction, a permitt
 
 This clarification applies to routine maintenance of the existing installation, including the separately authorized PostgreSQL minor-version update on 2026-12-07. It is not a new execution credential or a change to the enforced admission, approval, or trust bindings for an operation. Multi-project release conversion and publication retain their applicable operation-specific authorization and qualification requirements below. Replacing a retired release authority requires an independently authorized transition that preserves those controls; this document does not authorize an earlier non-admitted effect or change its disposition. No runtime service needs DIAL to remain available.
 
+## Deployment status reporting — 2026-12-08
+
+The project owner's instruction to deploy Nissan GTR and the authenticated native administration route are recorded. Runtime and ordinary maintenance independence from DIAL are established. Neither a DIAL service outage nor an old refusal is, by itself, evidence of a new refusal or a pending approval request for a different operation. Do not report an unverified approval request as a confirmed denial, or invent an additional reviewer or runtime prerequisite.
+
+As of this review, the exact production-conversion release admission has not been verified, and no new refusal or identified pending approval request was established. These are separate observations. The current release-control requirements above remain in force; this clarification does not grant admission, remove a control, establish a replacement authority, or authorize replay of a previously non-admitted operation. Preserve the historical records and all existing trust, credential, isolation and recovery controls. Report preparation and post-transition acceptance separately.
+
 ## Staged compiler contract
 
 `tools/compose_lifecycle.py` accepts an exact original donor unit and a private JSON descriptor with:
