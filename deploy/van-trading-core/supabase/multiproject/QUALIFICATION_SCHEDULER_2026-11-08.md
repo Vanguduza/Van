@@ -1,5 +1,8 @@
 # Real shared scheduler and GTR baseline adaptation qualification
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 ## Result and scope
 
 **295 Python tests passed; 56 real PostgreSQL/pg_cron checks passed.** The Python suite includes 25 new scheduler contract tests. This is not another run of the previous 681-service integrated rehearsal, and those overlapping totals must not be added as a production score.
