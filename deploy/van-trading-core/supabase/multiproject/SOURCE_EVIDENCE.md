@@ -1,5 +1,8 @@
 # Source-level adoption evidence (NOT an REA run)
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 4 November continuation: the owner authorized direct implementation without waiting for REA. Real API/Auth/PostgreSQL evidence is now recorded in QUALIFICATION_2026-11-04.md. The original donor reviews and prepared REA requests remain provenance; they do not gate implementation or release. No REA result is asserted.
 
 REA dispatch was attempted through connected Global DIAL MCP but refused as ROOT_INGRESS_FORWARD_TOOL_NOT_ALLOWED. The dedicated dial_investigation_submit/status/result/reinvestigate tools are declared in Vanguduza/dial-development-system/agent-system/orchestration/sea/rea-investigation-port.mjs but are not available to this ChatGPT connector session. No native REA receipts are claimed here.
