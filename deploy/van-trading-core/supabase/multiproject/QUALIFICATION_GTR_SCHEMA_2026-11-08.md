@@ -1,5 +1,8 @@
 # Actual GTR source replay on the ARM64 donor image
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 ## Completed result
 
 **All thirteen source-locked Nissan GTR migrations applied; all seventeen upstream SQL business smoke suites passed.** The baseline reproduced every entry in its original contract: **212 tables (210 public + 2 private), 769 function definitions and role capabilities, 341 RLS policies, 5,136 relation-permission entries, two view definitions/options and three private-schema access checks**. All categories matched exactly. No relaxed or normalized acceptance rule was used.
