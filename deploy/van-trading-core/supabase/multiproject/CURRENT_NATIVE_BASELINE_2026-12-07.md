@@ -67,6 +67,12 @@ full live service coexistence. The old reference cannot automatically
 admit a changed release. The read-only tool cannot confer that authority.
 
 
+## Status clarification — 2026-12-08
+
+The recorded owner direction is to complete Nissan GTR deployment using native infrastructure independently of DIAL runtime services. TetherBound is the established route for independently permitted host administration. An unavailable DIAL endpoint is not itself evidence of a native runtime dependency or a new authorization refusal. The current review did not identify a pending approval request or verify a signed release admission for the exact conversion. Do not conflate these distinct facts, or reclassify already verified preparation as untested.
+
+See [canonical lifecycle status reporting](CANONICAL_LIFECYCLE.md#deployment-status-reporting--2026-12-08). This clarification preserves existing release-control requirements and historical dispositions; it does not establish a replacement authority, issue a release receipt, authorize a previously non-admitted effect, or modify any technical control.
+
 ## Evidence timing
 
 The historical preflight is a read-only comparison against a specific old

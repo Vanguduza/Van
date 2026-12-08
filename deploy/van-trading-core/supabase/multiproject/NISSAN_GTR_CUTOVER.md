@@ -8,6 +8,10 @@ R2 carries heavy EPC catalog payloads and serves via catalog-live-r2; preserve i
 Nissan GTR includes Web/Vercel, Android customer/management/delivery, iOS, POS, CRM, finance, HR, webhook payments, documents, SMS/WhatsApp/AI, live/offline workers.
 Historical 3 October export: 115 of 125 hosted versions lacked matching then-active files. Current source commit `8131858c7c7479d178cbe9e246f83cb49ed80f5e` contains a reconciled FRESH-INSTALL baseline plus twelve forwards (thirteen active files), retaining the earlier history separately. That source consolidation is not live hosted-ledger reconciliation. Do not replay either historical folder or the fresh baseline onto populated production. The original Storage conflict-arbiter and other historical corrections remain source provenance, not fresh hosted acceptance.
 
+## Current operating-model clarification — 2026-12-08
+
+The owner has directed completion of the Nissan GTR migration through native infrastructure, without DIAL as an application-runtime dependency. Native administration and ordinary maintenance use the independently permitted TetherBound route. Follow the current [canonical lifecycle](CANONICAL_LIFECYCLE.md) and [maintenance baseline](CURRENT_NATIVE_BASELINE_2026-12-07.md). Distinguish an explicit owner deployment instruction, verified technical preparation, actual release admission, and completed production acceptance. A historical refusal or unavailable orchestration service is not evidence of a new denial or identified pending approval request. Current conversion-specific admission has not been verified; this clarification does not replace the release authority, change existing approval or security controls, or authorize replay of a previously non-admitted operation.
+
 ## Dependency-ordered programme
 
 G0. Freeze and inventory source revisions and canonical UI/feature lineage. Record database size, live migration versions, PG extensions, roles/grants, RLS policies, bucket metadata AND objects, Auth identities, refresh sessions, hooks, site URL, SMTP/OAuth/OTP, functions, cron, Vault, foreign data and publications.

@@ -10,6 +10,8 @@
 > Supabase operation.
 
 
+> **Status-reading clarification, December 8, 2026:** This is the original November release's historical disposition, not a newly observed refusal or an identified pending approval request for the current candidate. Consult the [current maintenance baseline](CURRENT_NATIVE_BASELINE_2026-12-07.md) and [canonical lifecycle](CANONICAL_LIFECYCLE.md) for current observations and applicable release requirements. The original disposition and evidence remain unchanged; this note does not issue a release authorization or authorize replay of the original non-admitted effect.
+
 **Disposition: preparation advanced; live canary activation is still not authorized.** This checkpoint adds a deterministic read-only gate for source and target compatibility without changing production PostgreSQL, Docker, systemd, tenant credentials, Auth, Storage or the original stopped canary operation. It is not Root-signed release admission, an approval to use a different execution channel, or a synthetic claim of runtime readiness.
 
 ## Source and execution
