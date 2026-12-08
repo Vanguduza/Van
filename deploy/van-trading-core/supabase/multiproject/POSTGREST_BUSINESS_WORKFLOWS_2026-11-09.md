@@ -1,5 +1,8 @@
 # Nissan GTR — positive HTTP business workflows on ARM64
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 The existing candidate completed 23 new real PostgREST RPC requests and 16 database invariant checks in a disconnected, disposable ARM64 database. All 13 original migrations, 17 original business SQL smoke suites and the earlier 42 HTTP checks also passed in this run. No application grant, production database, live service or hosted customer data was changed.
 
 ## What is now demonstrated
