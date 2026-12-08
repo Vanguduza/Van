@@ -1,5 +1,8 @@
 # DIAL Supabase — one installation, independent database/Auth/API projects
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 ## Hosted-history reconciliation checkpoint
 
 The expanded suite now passes **367 Python tests**. The new pure `tools/gtr_history_reconcile.py` accounts for **173 legacy, 125 exported-hosted and 13 active migrations**, verifying all **313 actual source inputs** and 271 reconstruction bindings against retained hashes. Ten historical version/name pairs have differing raw SQL-file bytes across the two source histories; metadata-only version matching must not silently choose either copy or claim semantic identity.
@@ -28,7 +31,7 @@ The previous component-by-component limitation is now closed for a bounded nativ
 
 A real authenticated Edge function wrote a row and an object through its own project APIs; Realtime delivered that exact row; Storage, Supavisor and Meta returned the matching data. Concurrent probes preserved the same live process identities. Selected Edge/pooler outages did not take down the other services, did not reroute failed requests, and replaced only the intended process on restart. The synthetic legacy database and existing 768 MiB cgroup cap were preserved. This is a small integration test, not production throughput or simultaneous browser-rendering acceptance.
 
-`tools/compose_lifecycle.py` now binds both startup and shutdown of the existing `vati-supabase.service` to the same complete Compose/project/env model, with checksum guards and original-unit/source checks. The compiler never applies the drop-in, changes systemd or grants Root authority. The actual systemd parser and checksum verifier accepted correct private inputs and refused missing/tampered ones. See `CANONICAL_LIFECYCLE.md` for the original-owner release contract.
+`tools/compose_lifecycle.py` now binds both startup and shutdown of the existing `vati-supabase.service` to the same complete Compose/project/env model, with checksum guards and original-unit/source checks. The compiler never applies the drop-in, changes systemd or grants release execution authority. The actual systemd parser and checksum verifier accepted correct private inputs and refused missing/tampered ones. See `CANONICAL_LIFECYCLE.md` for the owner-managed release governance model and applicable execution controls.
 
 Current evidence: `QUALIFICATION_INSTALLATION_2026-11-05.md` and `evidence/2026-11-05-installation/`. This supersedes earlier guide statements that all components had only separate native coverage; earlier dated qualification files remain accurate historical records. The real target architecture, images, credentials, operator issuer, off-host recovery and Nissan GTR migration remain unqualified. Counts overlap and must not be added across milestones.
 
