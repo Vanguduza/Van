@@ -6,23 +6,17 @@ The original `vati-supabase.service` starts the two donor Compose files with `up
 
 This is an extension of the **same unit and same Compose installation**, not another systemd manager, worker ledger, deployment authority or Supabase stack. No service was installed, started, stopped or reloaded by this compiler's tests.
 
-## Native administration and runtime independence — owner policy, 2026-12-07
+## Owner-managed release governance — owner policy, 2026-12-08
 
-The existing Supabase installation operates through its native Docker Compose and systemd lifecycle. Ordinary maintenance of that installation does not depend on DIAL, Hermes, DDS, REA, a mission scheduler, or a remote deployment orchestration service. Owner-authorized, authenticated host administration through TetherBound is the selected route for independently permitted maintenance.
+The infrastructure owner is the release authority under the owner-selected operating model. Release decisions require authenticated, explicit, operation-specific owner authorization, bound to the exact source, target, scope and recovery plan. Execution uses the native Docker Compose and systemd lifecycle through an authorized host-administration route. No separate orchestration service is an architectural or runtime prerequisite.
 
-A maintenance action must have an explicit, bounded owner instruction, a permitted target host and operation, exact observed source and runtime identities, a verified recovery point proportional to the change, and independently observed post-change evidence. Preserve existing tenant isolation, database access controls, credential and encryption-key custody, service identities, and native startup/shutdown behavior. Keep a private record of the operation and recover or reconcile uncertain outcomes; do not silently combine unrelated mutations.
+Routine maintenance and release conversion are distinct operations. Both require exact observed source and runtime identities, appropriate recovery evidence, preservation of existing tenant isolation, database access controls, credentials and encryption keys, and independent verification of the outcome. Preserve service identities and native startup/shutdown behavior, keep durable operation records, and reconcile uncertain effects before retrying.
 
-This clarification applies to routine maintenance of the existing installation, including the separately authorized PostgreSQL minor-version update on 2026-12-07. It is not a new execution credential or a change to the enforced admission, approval, or trust bindings for an operation. Multi-project release conversion and publication retain their applicable operation-specific authorization and qualification requirements below. Replacing a retired release authority requires an independently authorized transition that preserves those controls; this document does not authorize an earlier non-admitted effect or change its disposition. No runtime service needs DIAL to remain available.
+This section documents the owner's selected release-governance model. It is not itself an execution credential, an admission receipt, or proof that the live authorization and trust bindings have been transitioned. Existing enforced controls remain applicable until a supported, authorized transition is verified. Historical operation records and dispositions are retained as audit evidence.
 
 ## Deployment status reporting — 2026-12-08
 
-The project owner's instruction to deploy Nissan GTR and the authenticated native administration route are recorded. Runtime and ordinary maintenance independence from DIAL are established. Neither a DIAL service outage nor an old refusal is, by itself, evidence of a new refusal or a pending approval request for a different operation. Do not report an unverified approval request as a confirmed denial, or invent an additional reviewer or runtime prerequisite.
-
-As of this review, the exact production-conversion release admission has not been verified, and no new refusal or identified pending approval request was established. These are separate observations. The current release-control requirements above remain in force; this clarification does not grant admission, remove a control, establish a replacement authority, or authorize replay of a previously non-admitted operation. Preserve the historical records and all existing trust, credential, isolation and recovery controls. Report preparation and post-transition acceptance separately.
-
-## Owner architecture decision — 2026-12-08
-
-The owner has directed retirement of DIAL Root from the intended Supabase release-governance architecture and selected direct owner-managed native administration, without a replacement orchestration service as an architectural prerequisite. This records the intended operating model, not verification that a release-control transition has occurred. Historical references are retained as audit evidence, not as evidence of a PostgreSQL, Docker Compose, or systemd dependency. Existing applicable release admission and trust bindings, prior dispositions, credential protection, tenant isolation and recovery requirements remain unchanged by this record. This decision record does not confer execution authority or authorize a previously non-admitted effect.
+The owner has directed the Nissan GTR deployment and selected owner-managed release governance. Native administration and runtime independence have been established. Live release-governance transition and exact production-conversion admission have not been verified. No new refusal or identified pending approval request was established in this review; do not invent either. Report owner decisions, technical readiness, actual execution authorization, and independently verified production outcomes separately.
 
 ## Staged compiler contract
 
@@ -53,15 +47,15 @@ Before start, native `sha256sum --check --strict --status` verifies the immutabl
 
 The unit clears inherited Docker/Compose selector variables to avoid silently targeting another daemon/project or omitting an overlay. Explicit arguments take precedence. It does not change the host's global Docker context, environment, networking, credentials or service configuration.
 
-The manifest is **integrity, not authentication**. Root must protect the unit, checksum file, all pinned inputs, container images and runtime dependencies using the existing admission and filesystem custody model. Hashes in a user-editable file or a success printed by this compiler are not privileged execution evidence. An operator must inventory additional bind mounts, image identities and include/secret dependencies; the compiler cannot infer unseen production files.
+The manifest is **integrity, not authentication**. The privileged host administrator must protect the unit, checksum file, all pinned inputs, container images and runtime dependencies using the existing admission and filesystem custody model. Hashes in a user-editable file or a success printed by this compiler are not privileged execution evidence. An operator must inventory additional bind mounts, image identities and include/secret dependencies; the compiler cannot infer unseen production files.
 
 ## Required real deployment order
 
-Observe the currently loaded unit/drop-ins, original Docker socket/project/container identities, full effective Compose model, legacy tenants, native secret/registry keys and capacity through the qualified Root route. Capture a tested recovery point before any conversion.
+Observe the currently loaded unit/drop-ins, original Docker socket/project/container identities, full effective Compose model, legacy tenants, native secret/registry keys and capacity through an authorized native host-administration route. Capture a tested recovery point before any conversion.
 
-Reserve one exact source and target-compatible image set through the existing deployment owner. Stage all private files within the immutable release directory, retain original secret and tenant identities, verify hashes/permissions and native Compose/Envoy acceptance, and ensure every live service remains in the complete model.
+Reserve one exact source and target-compatible image set under operation-specific owner authorization and applicable enforced controls. Stage all private files within the immutable release directory, retain original secret and tenant identities, verify hashes/permissions and native Compose/Envoy acceptance, and ensure every live service remains in the complete model.
 
-Install the admitted drop-in atomically through the existing owner, reload the manager, perform the approved bounded transition, and read back actual service/database/route identities. A model parser's success does not prove this happened. Native private registrations and data migration must retain their own original-owner leases, absent-record observations and unknown-outcome reconciliation.
+Install the admitted drop-in atomically through the authorized release execution mechanism, reload the manager, perform the approved bounded transition, and read back actual service/database/route identities. A model parser's success does not prove this happened. Native private registrations and data migration must retain their own original-owner leases, absent-record observations and unknown-outcome reconciliation.
 
 Any rollback must account for already-created project services and new application writes. Returning to the old two-file model while keeping `--remove-orphans` would remove the added services; therefore it is **not an automatically safe rollback**. Reconcile the complete previous release and project routing under the original owner, preserve data and credentials, and never replay an uncertain migration or registration.
 
