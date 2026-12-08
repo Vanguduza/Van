@@ -1,5 +1,8 @@
 # Active Nissan GTR Supabase — authenticated read-only inventory (9 November 2026)
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 **Live project verified:** Supabase connector reports `Nissan GTR Auto`, ref `bicyjghgdnzlnjqxzoud`, status **ACTIVE_HEALTHY**, managed PostgreSQL **17.6.1.166**. The retired project `gylrgwqyuiwkyykardwc` was not queried or altered.
 
 ## Migration ledger comparison
