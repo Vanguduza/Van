@@ -14,6 +14,14 @@ Routine maintenance and release conversion are distinct operations. Both require
 
 This section documents the owner's selected release-governance model. It is not itself an execution credential, an admission receipt, or proof that the live authorization and trust bindings have been transitioned. Existing enforced controls remain applicable until a supported, authorized transition is verified. Historical operation records and dispositions are retained as audit evidence.
 
+## Verified native production lifecycle — 2026-12-08
+
+**The existing Supabase runtime does not require a separate release-authority service to operate.** Owner authorization is the selected governance policy; a separate release-authority service is not an inherent technical requirement of Supabase, Docker Compose or systemd.
+
+A successful read-only TetherBound observation of `vati-supabase.service` on `van-trading-core` (operation `b7bea0349ffaf6faf51f77d7`) returned `LoadState=loaded`, `ActiveState=active`, `FragmentPath=/etc/systemd/system/vati-supabase.service`, empty `DropInPaths` and `Wants`, and `Requires=sysinit.target system.slice -.mount docker.service`. No release-authorization hook was reported in the inspected unit properties. The earlier native command readback (`0a75f4e1d2aeaeb83fe8afe5`) confirms direct Docker Compose startup and shutdown.
+
+**Scope:** this establishes the native runtime's independence, not the absence of release controls elsewhere. No authorization or trust binding was changed by these inspections. Existing enforced access and release controls remain applicable pending a supported, verified transition; this finding is not a release admission or permission to bypass them.
+
 ## Deployment status reporting — 2026-12-08
 
 The owner has directed the Nissan GTR deployment and selected owner-managed release governance. Native administration and runtime independence have been established. Live release-governance transition and exact production-conversion admission have not been verified. No new refusal or identified pending approval request was established in this review; do not invent either. Report owner decisions, technical readiness, actual execution authorization, and independently verified production outcomes separately.
