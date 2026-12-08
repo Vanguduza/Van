@@ -1,8 +1,11 @@
 # Project logical backup and recovery — one existing Supabase installation
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 ## Implemented boundary
 
-`tools/recovery.py` captures one project database into a private PostgreSQL custom archive, verifies its integrity, and generates a **fresh-database restore plan**. It has no `restore`, `apply`, `drop`, `rename`, service restart or routing-switch command. Actual production effects remain with the existing admitted DIAL owner/Root execution path.
+`tools/recovery.py` captures one project database into a private PostgreSQL custom archive, verifies its integrity, and generates a **fresh-database restore plan**. It has no `restore`, `apply`, `drop`, `rename`, service restart or routing-switch command. Actual production effects require operation-specific owner authorization and the applicable enforced execution controls.
 
 The independent project databases remain inside one PostgreSQL server. A recovery destination is another temporary/quarantined database on that same server, not an additional Supabase installation. The completed rehearsal proves the database/Auth/REST recovery core; it does not qualify a production cutover.
 
@@ -65,7 +68,7 @@ Planning refuses the source database, another registered project, protected data
 
 The plan requires a fresh same-cluster target with the correct database owner, no application objects/functions/types or additional extensions, and no unexpected CONNECT/CREATE grants. A nonempty or publicly connectable target is refused. The existing project HBA rules reject runtime logins to this new database until a separately reviewed switch.
 
-Immediately before a restore, the existing owner must independently authorize the exact archive, target, scope and command. `verified_archive()` checks the externally retained manifest digest, project identity, archive size and content hash. It copies those verified bytes into a **sealed Linux memfd**; write, grow and shrink are prohibited. The restore must consume that descriptor, not reopen a pathname. Replacing or editing the original archive after verification cannot change the verified input. Capture/verification do not manufacture Root signatures or deployment authority.
+Immediately before a restore, the existing owner must independently authorize the exact archive, target, scope and command. `verified_archive()` checks the externally retained manifest digest, project identity, archive size and content hash. It copies those verified bytes into a **sealed Linux memfd**; write, grow and shrink are prohibited. The restore must consume that descriptor, not reopen a pathname. Replacing or editing the original archive after verification cannot change the verified input. Capture/verification do not manufacture authorization signatures or deployment authority.
 
 The plan uses `pg_restore --exit-on-error --single-transaction` with the exact new database. It intentionally omits `--clean`, `--create`, `--no-owner` and `--no-acl`: do not delete a live database or silently discard ownership/access controls. Review the source SQL and retain independently admitted provenance before execution. PostgreSQL warns that restoration can execute code chosen by source object owners; a matching hash alone does not make an untrusted dump safe.
 
