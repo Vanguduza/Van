@@ -1,5 +1,8 @@
 # Shared Realtime and combined fabric — isolated qualification
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 ## Verdict
 
 **PASS: 164 unit tests; 345 actual native real-service checks; 18 effective Compose/model checks.** No unit failures/errors/skips. The tests used the exact uncommitted candidate source verified by SHA-256 after the final run, then retained in the evidence set. This qualification does not authorize production deployment.
