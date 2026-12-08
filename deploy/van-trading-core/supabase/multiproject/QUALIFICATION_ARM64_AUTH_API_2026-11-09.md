@@ -1,5 +1,8 @@
 # ARM64 two-project Auth/API isolation — 9 November 2026
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 **101/101 real-service checks passed on `van-trading-core`**, using a new, disconnected, disposable PostgreSQL 17.6 cluster with two independent project databases, two actual GoTrue 2.196.0 processes, two PostgREST 14.17 processes and two Nginx gateways. This closes the earlier amd64-only limitation for the core database/Auth/API rehearsal. It does not activate the existing live installation or qualify the remaining shared services.
 
 ## Actual tested boundaries
