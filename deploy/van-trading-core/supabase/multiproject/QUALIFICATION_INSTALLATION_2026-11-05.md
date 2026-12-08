@@ -1,5 +1,8 @@
 # Complete shared-service coexistence and canonical lifecycle qualification
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 ## Final isolated result
 
 **681 real native assertions passed with all shared services active together. 245 Python tests, eight Node admission tests, 26 full Compose-model checks and 28 lifecycle/parser/integrity checks passed.** The final Python and Node suites had no failed, errored or skipped tests. The native result reports zero production changes and complete cleanup; exact tested source bytes were checked before publication.
