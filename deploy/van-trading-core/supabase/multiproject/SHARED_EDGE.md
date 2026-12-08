@@ -1,5 +1,8 @@
 # Shared Edge Functions — one Supabase installation
 
+> **Governance update (2026-12-08):** The infrastructure owner is the release authority under the owner-selected operating model, as documented in [CANONICAL_LIFECYCLE.md](CANONICAL_LIFECYCLE.md#owner-managed-release-governance--owner-policy-2026-12-08). References to earlier authority arrangements describe historical requirements or observations, not the intended current architecture. This annotation does not change historical outcomes, confer execution permission, or establish that live admission and trust bindings have transitioned. Existing enforced controls and technical, isolation and recovery requirements remain applicable until a supported transition is verified.
+
+
 ## Implementation and tested boundary
 
 The existing donor `functions` service is extended to host **one shared upstream Supabase Edge Runtime v1.76.2**, with project-specific, ephemeral user workers inside that single process. Each project retains independently signed API credentials, its own Auth/REST database and private functions. This adds **no PostgreSQL server, no extra Supabase stack and no Edge service per project**.
@@ -51,7 +54,7 @@ This is not a shared-host production security certification or a full Supabase E
 
 The **full one-host combined runtime** with Storage, Realtime and Edge all active together has not yet been qualified in a single native test. They were separately exercised against the same designed one-server topology, and existing Auth/REST/Storage/Realtime was tested together. Do not combine their overlapping check totals as a system-wide acceptance score.
 
-Production requires current Root-signed VAN inventory, actual target CPU image admission, preserved legacy functions/keys, the original Envoy route, one complete `vati-supabase.service` Compose start/stop model, independent negative tenant tests, TLS/CORS/quotas, off-host recovery and a reversible Nissan GTR rehearsal. Studio and Supavisor remain separate work. REA is optional research, not a blocker.
+Production requires current authenticated VAN inventory, operation-specific owner authorization under applicable enforced controls, actual target CPU image admission, preserved legacy functions/keys, the original Envoy route, one complete `vati-supabase.service` Compose start/stop model, independent negative tenant tests, TLS/CORS/quotas, off-host recovery and a reversible Nissan GTR rehearsal. Studio and Supavisor remain separate work. REA is optional research, not a blocker.
 
 ## Complete simultaneous installation checkpoint
 
