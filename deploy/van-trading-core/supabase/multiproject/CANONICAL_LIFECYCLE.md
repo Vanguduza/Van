@@ -20,6 +20,10 @@ The project owner's instruction to deploy Nissan GTR and the authenticated nativ
 
 As of this review, the exact production-conversion release admission has not been verified, and no new refusal or identified pending approval request was established. These are separate observations. The current release-control requirements above remain in force; this clarification does not grant admission, remove a control, establish a replacement authority, or authorize replay of a previously non-admitted operation. Preserve the historical records and all existing trust, credential, isolation and recovery controls. Report preparation and post-transition acceptance separately.
 
+## Owner architecture decision — 2026-12-08
+
+The owner has directed retirement of DIAL Root from the intended Supabase release-governance architecture and selected direct owner-managed native administration, without a replacement orchestration service as an architectural prerequisite. This records the intended operating model, not verification that a release-control transition has occurred. Historical references are retained as audit evidence, not as evidence of a PostgreSQL, Docker Compose, or systemd dependency. Existing applicable release admission and trust bindings, prior dispositions, credential protection, tenant isolation and recovery requirements remain unchanged by this record. This decision record does not confer execution authority or authorize a previously non-admitted effect.
+
 ## Staged compiler contract
 
 `tools/compose_lifecycle.py` accepts an exact original donor unit and a private JSON descriptor with:
