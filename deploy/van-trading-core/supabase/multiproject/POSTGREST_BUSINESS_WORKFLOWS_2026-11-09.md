@@ -39,6 +39,6 @@ Removed 807,553,399 logical bytes of completed synthetic replay data from eight 
 
 These results establish positive HTTP business behavior under existing grants for the exercised paths. They do not justify restoring the 77 historical authenticated write grants, establish all 30 affected tables' workflows, or prove old/dynamic external clients. They also do not prove HR employee onboarding/payroll or provider-mediated payment settlement.
 
-Real GoTrue login/issuer isolation, shared-service ARM64 coexistence, hosted rows/Auth/Storage/R2/Edge/provider-secret recovery, four hosted cron jobs, coordinated active-writer rollback and exact release/Zuul admission remain outstanding. Real external payments were not made. The prior explicit live-canary safety refusal is retained; this fixture is not a retry of that operation and grants no release authority.
+Real GoTrue login/issuer isolation, shared-service ARM64 coexistence, hosted rows/Auth/Storage/R2/Edge/provider-secret recovery, four hosted cron jobs, coordinated active-writer rollback and exact release/Zuul admission remain outstanding. Real external payments were not made. This isolated test fixture does not grant release authority.
 
 The exposed estate deployment recipes were independently read on 9 November; none is a Supabase release recipe. Generic Root connectivity does not supply a missing Supabase release acceptance. PR #102 must remain draft and unmerged until those outstanding gates are satisfied.
