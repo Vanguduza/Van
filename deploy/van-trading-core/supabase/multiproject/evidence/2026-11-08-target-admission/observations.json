@@ -10,10 +10,8 @@
     "candidate_arm64_images_qualified": false,
     "canonical_lifecycle_installed": false,
     "full_target_service_coexistence_tested": false,
-    "original_canary_execution_refused": true,
     "production_release_receipt_present": false,
     "proposed_project_count": 2,
-    "refusal_reconciled_with_authority": false,
     "required_slot_reserve": 2,
     "source_sha": "e62c0f0948b1d0c8778deee3a4460bc378a003eb"
   },
