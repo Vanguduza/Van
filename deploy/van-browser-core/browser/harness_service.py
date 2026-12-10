@@ -28,6 +28,48 @@ from urllib.parse import urlparse
 
 HARNESS_VERSION = "0.1.13"
 SERVICE_VERSION = "van-browser-harness-worker/1"
+try:
+    WORKER_SOURCE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+except OSError:
+    WORKER_SOURCE_SHA256 = None
+
+# Diagnostics contain categories only. Never retain a URL, header, credential, page
+# text or the free-form error returned by Chromium/the harness.
+NETWORK_FAILURE_CODES = frozenset({
+    "ERR_ABORTED", "ERR_FAILED", "ERR_NAME_NOT_RESOLVED", "ERR_INTERNET_DISCONNECTED",
+    "ERR_CONNECTION_REFUSED", "ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED",
+    "ERR_CONNECTION_TIMED_OUT", "ERR_TIMED_OUT", "ERR_ADDRESS_UNREACHABLE",
+    "ERR_NETWORK_CHANGED", "ERR_PROXY_CONNECTION_FAILED", "ERR_TUNNEL_CONNECTION_FAILED",
+    "ERR_NO_SUPPORTED_PROXIES", "ERR_CERT_AUTHORITY_INVALID", "ERR_CERT_DATE_INVALID",
+    "ERR_CERT_COMMON_NAME_INVALID", "ERR_SSL_PROTOCOL_ERROR", "ERR_SSL_VERSION_OR_CIPHER_MISMATCH",
+    "ERR_BLOCKED_BY_CLIENT", "ERR_BLOCKED_BY_RESPONSE", "ERR_UNSAFE_REDIRECT",
+    "ERR_TOO_MANY_REDIRECTS", "ERR_INVALID_RESPONSE", "ERR_EMPTY_RESPONSE", "ERR_OTHER",
+})
+FAILURE_SCHEMES = frozenset({"http", "https", "about", "chrome-error", "data", "file", "blob", "javascript"})
+ACTION_FAILURE_CODES = frozenset({
+    "BROWSER_HARNESS_TIMEOUT", "BROWSER_HARNESS_REQUEST_FAILED", "BROWSER_HARNESS_RESPONSE_INVALID",
+    "BROWSER_HARNESS_RESPONSE_MISSING", "TARGET_MOVED_DURING_ACTUATION", "TARGET_NOT_ACTIVATED",
+})
+
+
+def failure_diagnostic(*, phase: str, action_error: str | None = None,
+                       landing: Any = None, network_error: Any = None) -> dict[str, Any]:
+    """Bounded worker evidence; it never changes the refusal or any guard verdict."""
+    result: dict[str, Any] = {"schema_version": 1, "phase": phase,
+                              "worker_source_sha256": WORKER_SOURCE_SHA256}
+    if action_error is not None:
+        result["action_error_code"] = action_error if isinstance(action_error, str) and action_error in ACTION_FAILURE_CODES else "WORKER_ACTION_FAILED"
+    if isinstance(landing, dict):
+        scheme = landing.get("landed_scheme")
+        result["landed_scheme"] = scheme if isinstance(scheme, str) and scheme in FAILURE_SCHEMES else "other"
+        source = landing.get("landed_source")
+        result["landed_source"] = source if isinstance(source, str) and source in {"frame", "document"} else "unknown"
+        result["page_blanked"] = landing.get("closed") is True
+        network_error = landing.get("network_error_code") or network_error
+    if isinstance(network_error, str) and network_error in NETWORK_FAILURE_CODES:
+        result["network_error_code"] = network_error
+    return result
+
 MAX_BODY_BYTES = 131072
 PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SECRET_RE = re.compile(r"^secretref://browser/([A-Za-z0-9._-]{1,128})$")
@@ -80,10 +122,11 @@ if BIND not in {"127.0.0.1", "::1", "localhost"}:
 
 
 class WorkerError(RuntimeError):
-    def __init__(self, code: str, status: int = 400) -> None:
+    def __init__(self, code: str, status: int = 400, *, diagnostic: dict[str, Any] | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.status = status
+        self.diagnostic = diagnostic
 
 
 def safe_alias(value: Any) -> str:
@@ -1561,6 +1604,7 @@ import threading as _ng_threading, time as _ng_time
 _NG_READ = ("GET", "HEAD", "OPTIONS")
 _NG_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 _NG_DETECTED = ("WEBSOCKET",)
+_NG_FAILURE_CODES = frozenset(__NETWORK_FAILURE_CODES__)
 
 def _van_nav_doc_url():
     # Review I7 minor 6 — the URL the current document was created for (its cross-document
@@ -1628,6 +1672,8 @@ class _VanNetGuard:
         self.blanked = False
         self.freezing = False
         self.doc_url = None
+        self.navigation_request = None
+        self.network_error_code = None
 
     def _in_scope(self, url):
         return _van_scope_violation(self.scope, url, "WRITE") is None
@@ -1636,7 +1682,8 @@ class _VanNetGuard:
         return {"browser_sid": self.browser_sid, "main_frame": self.main_frame,
                 "children": {k: list(v) for k, v in self.children.items()},
                 "form_frames": sorted(f for f in self.form_frames if isinstance(f, str)),
-                "acted": self.acted, "frozen": self.frozen, "blanked": self.blanked, "doc_url": self.doc_url}
+                "acted": self.acted, "frozen": self.frozen, "blanked": self.blanked, "doc_url": self.doc_url,
+                "navigation_request": self.navigation_request, "network_error_code": self.network_error_code}
 
     def adopt(self, state):
         try:
@@ -1648,6 +1695,10 @@ class _VanNetGuard:
             self.frozen = state.get("frozen") is True
             self.blanked = state.get("blanked") is True
             self.doc_url = state.get("doc_url") if isinstance(state.get("doc_url"), str) else None
+            request = state.get("navigation_request")
+            self.navigation_request = tuple(request) if isinstance(request, (list, tuple)) and len(request) == 2 else None
+            error = state.get("network_error_code")
+            self.network_error_code = error if isinstance(error, str) and error in _NG_FAILURE_CODES else None
             self.enabled_page = True
             # Still the same page. Interception was never disabled: the requests paused since
             # the last script are waiting in the event buffer. Unit G15: they are answered
@@ -1885,9 +1936,15 @@ class _VanNetGuard:
         elif m == "Network.requestWillBeSent":
             self.last = now
             self.inflight.add((sid, p.get("requestId")))
+            if p.get("type") == "Document" and p.get("frameId") == self.main_frame:
+                self.navigation_request = (sid, p.get("requestId"))
+                self.network_error_code = None
         elif m in ("Network.loadingFinished", "Network.loadingFailed"):
             self.last = now
             self.inflight.discard((sid, p.get("requestId")))
+            if m == "Network.loadingFailed" and (sid, p.get("requestId")) == self.navigation_request:
+                code = str(p.get("errorText") or "").removeprefix("net::")
+                self.network_error_code = code if code in _NG_FAILURE_CODES else "ERR_OTHER"
         elif m.startswith(("Network.", "Fetch.")):
             self.last = now
 
@@ -2144,7 +2201,8 @@ def _van_net_end(guard, end=False):
         guard.broken = guard.broken or "NETWORK_GUARD_UNAVAILABLE"
     return {"state": None if end else guard.export(), "blocked": guard.blocked, "detected": guard.detected,
             "dropped": guard.dropped, "broken": guard.broken, "acted": guard.acted, "frozen": guard.frozen}
-""".replace("__OVERFLOW__", str(NETWORK_GUARD_OVERFLOW_EVENTS)).replace(
+""".replace("__NETWORK_FAILURE_CODES__", repr(sorted(NETWORK_FAILURE_CODES))).replace(
+    "__OVERFLOW__", str(NETWORK_GUARD_OVERFLOW_EVENTS)).replace(
     "__SETTLE_MAX_S__", repr(NETWORK_GUARD_SETTLE_MAX_MS / 1000)).replace(
     "__IDLE_S__", repr(NETWORK_GUARD_IDLE_MS / 1000))
 
@@ -2550,7 +2608,10 @@ def _run(alias: str, script: str, extra: dict[str, str] | None = None, *, requir
         # stops serving the lease too, so nothing the frozen page sends leaves the zone.
         _revoke_lease_egress(lease)
     if "__error__" in result:
-        raise WorkerError("BROWSER_HARNESS_REQUEST_FAILED", 502)
+        network_error = (lease.state or {}).get("network_error_code")
+        raise WorkerError("BROWSER_HARNESS_REQUEST_FAILED", 502,
+                          diagnostic=failure_diagnostic(phase="actuation",
+                              action_error="BROWSER_HARNESS_REQUEST_FAILED", network_error=network_error))
     return result
 
 
@@ -3095,6 +3156,8 @@ while True:
         break
     time.sleep(0.05)
 violation = None
+landed_source = "frame"
+landed_url = last
 if last != "about:blank":
     violation = _van_scope_violation(scope, last, "LANDED")
     if not violation and "_van_doc_url" in globals():
@@ -3102,6 +3165,12 @@ if last != "about:blank":
         doc = _van_doc_url()
         if doc and doc != "about:blank":
             violation = _van_scope_violation(scope, doc, "LANDED")
+            if violation:
+                landed_source, landed_url = "document", doc
+scheme = str(landed_url or "").partition(":")[0].lower()
+scheme = scheme if scheme in __FAILURE_SCHEMES__ else "other"
+net = globals().get("_VAN_NET")
+network_error = getattr(net, "network_error_code", None)
 closed = False
 if violation:
     try:
@@ -3113,8 +3182,10 @@ if violation:
                 time.sleep(0.05)
     except Exception:
         closed = False
-print("__VAN_JSON__" + json.dumps({"landed_in_scope": violation is None, "violation": violation, "closed": closed}))
+print("__VAN_JSON__" + json.dumps({"landed_in_scope": violation is None, "violation": violation, "closed": closed,
+    "landed_scheme": scheme, "landed_source": landed_source, "network_error_code": network_error}))
 """.replace("__VAN_HELPERS__", VAN_HELPERS_PY).replace(
+    "__FAILURE_SCHEMES__", repr(sorted(FAILURE_SCHEMES))).replace(
     "__SETTLE_MAX__", repr(LANDING_SETTLE_MAX_SECONDS)).replace("__SETTLE_QUIET__", repr(LANDING_SETTLE_QUIET_SECONDS))
 
 #: Refusals raised after the page may already have received the input.
@@ -3144,7 +3215,7 @@ def _landing_check(alias: str, body: dict[str, Any]) -> None:
         return
     violation = result.get("violation") if isinstance(result, dict) else None
     code = violation if isinstance(violation, str) and violation.startswith("TASK_SCOPE_") else "TASK_SCOPE_LANDED_URL_UNKNOWN"
-    raise WorkerError(code[:64], 409)
+    raise WorkerError(code[:64], 409, diagnostic=failure_diagnostic(phase="landing", landing=result))
 
 
 def _act_then_land(alias: str, script: str, env: dict[str, str], body: dict[str, Any],
@@ -3163,7 +3234,18 @@ def _act_then_land(alias: str, script: str, env: dict[str, str], body: dict[str,
         if exc.code.startswith(NETWORK_FREEZE_PREFIXES):
             raise
         if land_after_any_refusal or exc.code in POST_ACTUATION_REFUSALS or exc.status >= 500:
-            _landing_check(alias, body)
+            if exc.diagnostic is None:
+                exc.diagnostic = failure_diagnostic(phase="actuation", action_error=exc.code)
+            try:
+                _landing_check(alias, body)
+            except WorkerError as landing_error:
+                diagnostic = dict(landing_error.diagnostic or failure_diagnostic(phase="landing"))
+                diagnostic["action_error_code"] = exc.code if exc.code in ACTION_FAILURE_CODES else "WORKER_ACTION_FAILED"
+                original_network = (exc.diagnostic or {}).get("network_error_code")
+                if isinstance(original_network, str) and original_network in NETWORK_FAILURE_CODES and not diagnostic.get("network_error_code"):
+                    diagnostic["network_error_code"] = original_network
+                landing_error.diagnostic = diagnostic
+                raise landing_error from exc
         raise
     _landing_check(alias, body)
 
@@ -3680,6 +3762,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True,
                 "service": SERVICE_VERSION,
                 "runtime_version": HARNESS_VERSION,
+                "worker_source_sha256": WORKER_SOURCE_SHA256,
                 "helper_authoring": False,
                 "raw_cdp_http": False,
                 "bind": BIND,
@@ -3756,7 +3839,10 @@ class Handler(BaseHTTPRequestHandler):
                     result["network_background_writes_dropped"] = lease.take_dropped()
             self.send_json(200, result)
         except WorkerError as exc:
-            self.send_json(exc.status, {"error": exc.code})
+            payload = {"error": exc.code}
+            if exc.diagnostic is not None:
+                payload["failure_diagnostic"] = exc.diagnostic
+            self.send_json(exc.status, payload)
         except (ValueError, json.JSONDecodeError):
             self.send_json(422, {"error": "REQUEST_INVALID"})
         except Exception:
