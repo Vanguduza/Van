@@ -62,6 +62,7 @@ from van_gateway.browser.service import (
     BrowserTaskRunInFlight,
     BrowserTaskService,
     BrowserTaskTransitionRefused,
+    LeaseRelease,
     TERMINAL_TASK_STATUSES,
     network_owner_code,
 )
@@ -863,6 +864,28 @@ class BrowserApi:
     def _install_routes(self) -> None:
         router = self.router
 
+        @router.post("/diagnostics")
+        async def browser_diagnostics(
+            body: dict[str, Any],
+            x_van_internal_token: str | None = Header(default=None),
+        ):
+            # Read-only projection under the existing BROWSER-scoped POST
+            # boundary. Device-authenticated GET routes remain unchanged.
+            self._require_internal(x_van_internal_token)
+            if body:
+                raise HTTPException(status_code=422, detail="BROWSER_DIAGNOSTICS_BODY_FORBIDDEN")
+            current_policy = await browser_policy()
+            return {
+                "status": {
+                    "enabled": self.settings.browser_enabled,
+                    "worker_configured": self.worker is not None,
+                },
+                "policy": {key: current_policy[key] for key in (
+                    "policy_version", "mutation_default_deny", "download_default_deny",
+                    "raw_cookie_export_forbidden", "session_leases_required",
+                )},
+            }
+
         @router.get("/status")
         async def browser_status():
             rows = await self.store.fetchall(
@@ -1395,7 +1418,7 @@ class BrowserApi:
                     **dict(r),
                     "execution_completed": r["status"] == BrowserTaskStatus.COMPLETED.value,
                     "owner_success": False,
-                    "verification_state": "UNVERIFIED",
+                    "verification_state": (await self.tasks.latest_verification(r["task_id"])) or "UNVERIFIED",
                 }
                 for r in rows
             ]
@@ -1546,7 +1569,7 @@ class BrowserApi:
                     **task.model_dump(mode="json"),
                     "execution_completed": task.status == BrowserTaskStatus.COMPLETED,
                     "owner_success": False,
-                    "verification_state": "UNVERIFIED",
+                    "verification_state": (await self.tasks.latest_verification(task_id)) or "UNVERIFIED",
                 },
                 "evidence": [dict(row) for row in evidence],
             }
@@ -1709,6 +1732,7 @@ class BrowserApi:
                 lease_id=lease.lease_id, holder_id=task.task_id, generation=lease.generation)
 
         page_end: dict[str, Any] | None = None
+        session_lease_released = False
         evidence = None
         evidence_pointer = None
         claimed = False
@@ -1744,7 +1768,9 @@ class BrowserApi:
                         if evidence is not None:
                             evidence_pointer = f"browser-evidence://{evidence.evidence_id}"
             finally:
-                page_end = await self._end_run_page(acquired, lease)
+                release = await self._release_run_page(acquired, lease)
+                page_end = release.page
+                session_lease_released = release.released
         except SemanticWorkerUnavailable as exc:
             await self._late_block_before_raising(task, page_end)
             if claimed:
@@ -1764,6 +1790,14 @@ class BrowserApi:
         # the guard blocked after the run's last Harness call hands the task to the owner
         # instead of letting COMPLETED (or any end state) stand over it.
         result = self._with_late_block(result, page_end)
+
+        if result.failure_diagnostic is not None and not result.succeeded:
+            evidence = await self.tasks.record_failure_diagnostic(
+                task=task, diagnostic=result.failure_diagnostic, assignment_id=assignment.assignment_id,
+                session_lease_ref=lease.lease_id, session_lease_generation=lease.generation,
+                session_lease_released=session_lease_released,
+            )
+            evidence_pointer = f"browser-evidence://{evidence.evidence_id}"
 
         if result.verification_outcome is not None:
             # The verifier's verdict on the worker's "done" claim goes on record for
@@ -1791,7 +1825,7 @@ class BrowserApi:
             evidence=evidence.model_dump(mode="json") if evidence is not None else None,
             execution_completed=result.execution_completed,
             session_lease_ref=lease.lease_id, session_lease_generation=lease.generation,
-            session_lease_released=acquired is not None)
+            session_lease_released=session_lease_released)
         return response
 
     async def _end_run_page(self, acquired: Any, lease: Any) -> dict[str, Any] | None:
@@ -1802,9 +1836,14 @@ class BrowserApi:
         every outcome ends the task, holds it for verification or hands it to the owner, and
         none of those runs again on this lease — so its page is ended here too, before the
         outcome is written."""
+        return (await self._release_run_page(acquired, lease)).page
+
+    async def _release_run_page(self, acquired: Any, lease: Any) -> LeaseRelease:
+        """Retain the broker's actual release result for durable run diagnostics."""
         if acquired is not None:
-            return (await self.broker.release_lease_if_held(acquired)).page
-        return await self.broker.release_page(profile_alias=lease.profile_alias, lease_id=lease.lease_id)
+            return await self.broker.release_lease_if_held(acquired)
+        page = await self.broker.release_page(profile_alias=lease.profile_alias, lease_id=lease.lease_id)
+        return LeaseRelease(released=False, page=page)
 
     async def _end_held_page(self, task: BrowserTask) -> str | None:
         """Unit G15 — end the page of the live lease ``task`` holds (if any) and return the
@@ -1931,6 +1970,7 @@ class BrowserApi:
             "steps": [step.model_dump(mode="json") for step in result.steps],
             "extraction": result.extraction,
             "detail": result.detail,
+            "failure_diagnostic": result.failure_diagnostic,
             "escalation": escalation,
             # Stated so the subordination is observable, not just documented.
             "assigned_by_turn": assignment.turn_id,

@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import inspect
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -35,13 +36,15 @@ from van_gateway.automation.payments import assert_not_automated_payment
 from van_gateway.browser.lane_gates import load_stagehand_production_gate
 from van_gateway.browser.models import AutonomyTier, BrowserObservation, BrowserTask
 from van_gateway.browser.policy import BrowserPolicyError
+from van_gateway.browser.failure_diagnostics import safe_failure_diagnostic
 
 
 class BrowserAdapterError(RuntimeError):
-    def __init__(self, code: str, detail: str | None = None) -> None:
+    def __init__(self, code: str, detail: str | None = None, *, failure_diagnostic: Any = None) -> None:
         super().__init__(code if detail is None else f"{code}: {detail}")
         self.code = code
         self.detail = detail
+        self.failure_diagnostic = safe_failure_diagnostic(failure_diagnostic)
 
 
 class HarnessInflight:
@@ -267,7 +270,8 @@ class BrowserHarnessAdapter(Protocol):
 
 
 #: Harness refusal codes (409) that mean "the target is not the one VAN classified, or the
-#: page is outside the task scope" — nothing was actuated. Mapped to lane 4 by the router.
+#: page is outside the task scope". A landing refusal can follow an attempted navigation;
+#: these codes are not proof that no action was attempted. Mapped to lane 4 by the router.
 HARNESS_REFUSAL_PREFIXES = ("TARGET_", "TASK_SCOPE_", "FOCUS_", "PAGE_DIALOG", "NETWORK_WRITE_BLOCKED",
                             "NETWORK_WRITE_DETECTED", "NETWORK_GUARD_")
 
@@ -284,6 +288,14 @@ def _error_code(response: httpx.Response) -> str | None:
     except ValueError:
         return None
     return str(body.get("error")) if isinstance(body, dict) and body.get("error") else None
+
+
+def _failure_diagnostic(response: httpx.Response) -> dict[str, Any] | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return safe_failure_diagnostic(body.get("failure_diagnostic")) if isinstance(body, dict) else None
 
 
 class _PinnedNetworkBackend:
@@ -340,6 +352,7 @@ class _PrivateWorkerClient:
     """
 
     CAPABILITY = "worker"
+    READINESS_MAX_AGE_MS: int | None = None
     #: Review I5 P1 — connect only to the addresses the placement gate approved (HTTPS).
     PIN_ENDPOINT_DNS = False
 
@@ -365,36 +378,30 @@ class _PrivateWorkerClient:
         return bool(self.base_url)
 
     def client_kwargs(self) -> dict[str, Any]:
-        """httpx client arguments, including the van-browser-core mTLS client identity.
+        """Bind the fixed worker's CA and client identity in one TLS context.
 
-        Owner decision 2026-09-29 §1: cross-zone access is the authenticated edge only. When
-        settings name the edge CA and the gateway client cert/key files, every call (and the
-        router's /health read) presents them; the key material stays in files.
+        HTTPX 0.28 returns early while processing a string CA path, before its
+        deprecated certificate tuple is loaded. A complete SSLContext preserves
+        mutual TLS for both ordinary and DNS-pinned worker transports.
         """
         kwargs: dict[str, Any] = {
             "base_url": self.base_url, "timeout": self.timeout_seconds, "transport": self.transport,
         }
         if self.transport is None and self.base_url.startswith("https://"):
+            import ssl
             from van_gateway.config import get_settings
 
             settings = get_settings()
             ca = getattr(settings, "browser_core_ca_file", "") or ""
             cert = getattr(settings, "browser_core_client_cert_file", "") or ""
             key = getattr(settings, "browser_core_client_key_file", "") or ""
-            if ca:
-                kwargs["verify"] = ca
+            context = ssl.create_default_context(cafile=ca or None)
             if cert and key:
-                kwargs["cert"] = (cert, key)
+                context.load_cert_chain(cert, key)
             if self.PIN_ENDPOINT_DNS:
-                # A client given a transport ignores its own verify/cert: they move onto it.
-                import ssl
-
-                context = ssl.create_default_context(cafile=ca or None)
-                if cert and key:
-                    context.load_cert_chain(cert, key)
-                kwargs.pop("verify", None)
-                kwargs.pop("cert", None)
                 kwargs["transport"] = pinned_transport(verify=context)
+            else:
+                kwargs["verify"] = context
         return kwargs
 
     def _assert_usable(self) -> None:
@@ -421,9 +428,11 @@ class _PrivateWorkerClient:
                 # Review I5 / owner decision 2026-09-30: the Harness refused to actuate the
                 # bound target (binding, hit test, focus, task scope). Typed, so the router
                 # hands the step to the owner rather than calling it an execution failure.
-                raise BrowserAdapterError(f"{self.CAPABILITY.upper()}_REFUSED", refusal)
+                raise BrowserAdapterError(f"{self.CAPABILITY.upper()}_REFUSED", refusal,
+                                          failure_diagnostic=_failure_diagnostic(response))
             raise BrowserAdapterError(
-                f"{self.CAPABILITY.upper()}_REQUEST_FAILED", str(response.status_code)
+                f"{self.CAPABILITY.upper()}_REQUEST_FAILED", str(response.status_code),
+                failure_diagnostic=_failure_diagnostic(response),
             )
         return dict(response.json())
 
@@ -436,16 +445,85 @@ class _PrivateWorkerClient:
             expected_version=self.expected_version,
             policy_enabled=self.enabled,
             degraded_code=degraded_code,
+            max_evidence_age_ms=self.READINESS_MAX_AGE_MS,
         )
         if status.state is RuntimeState.POLICY_DISABLED and not self.configured:
             return status.model_copy(update={"state": RuntimeState.UNCONFIGURED})
-        return status
+        if not self.enabled or not self.configured:
+            return status
+        return await self._with_live_health(status)
+
+    async def _with_live_health(self, status: ExternalRuntimeStatus) -> ExternalRuntimeStatus:
+        """Bounded read of the configured private worker; never a navigation canary.
+
+        Reuses the worker's mTLS and pinned-DNS transport. A healthy process cannot
+        promote missing, stale or invalid functional evidence to READY. Responses
+        are projected to version/hash/status, without URLs, headers or exceptions.
+        """
+        error_code: str | None = None
+        observed_version: str | None = None
+        source_sha256: str | None = None
+        try:
+            kwargs = self.client_kwargs()
+            kwargs.update(timeout=min(self.timeout_seconds, 5.0), follow_redirects=False)
+            async with asyncio.timeout(5.0), httpx.AsyncClient(**kwargs) as client:
+                async with client.stream("GET", "/health") as response:
+                    if response.status_code != 200:
+                        error_code = "WORKER_HEALTH_HTTP_ERROR"
+                    else:
+                        raw = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            raw.extend(chunk)
+                            if len(raw) > 16384:
+                                error_code = "WORKER_HEALTH_RESPONSE_TOO_LARGE"
+                                break
+                        if error_code is None:
+                            body = json.loads(raw)
+                            if not isinstance(body, dict) or body.get("ok") is not True:
+                                error_code = "WORKER_HEALTH_RESPONSE_INVALID"
+                            else:
+                                version = body.get("runtime_version")
+                                if isinstance(version, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+\-]{0,95}", version):
+                                    observed_version = version
+                                else:
+                                    error_code = "WORKER_HEALTH_VERSION_MISSING"
+                                source = body.get("worker_source_sha256")
+                                if isinstance(source, str) and re.fullmatch(r"[a-f0-9]{64}", source):
+                                    source_sha256 = source
+        except (ValueError, TypeError):
+            error_code = "WORKER_HEALTH_RESPONSE_INVALID"
+        except Exception:  # noqa: BLE001 - health faults never imply live readiness
+            error_code = "WORKER_HEALTH_UNAVAILABLE"
+
+        update: dict[str, Any] = {
+            "live_probe_kind": "WORKER_HEALTH",
+            "live_probe_success": error_code is None,
+            "live_probe_observed_at_ms": int(time.time() * 1000),
+            "live_probe_error_code": error_code,
+            "live_runtime_version": observed_version,
+            "live_worker_source_sha256": source_sha256,
+        }
+        if error_code is not None:
+            # Preserve an already diagnosed evidence-version mismatch and all
+            # historical receipt fields. The live error remains independently visible.
+            if status.state is not RuntimeState.VERSION_MISMATCH:
+                update.update(state=RuntimeState.DEGRADED,
+                              detail="current worker health probe failed",
+                              degraded_code=status.degraded_code or error_code)
+        elif self.expected_version and observed_version != self.expected_version:
+            update.update(state=RuntimeState.VERSION_MISMATCH,
+                          detail="current worker version does not match the expected version",
+                          live_probe_success=False,
+                          live_probe_error_code="WORKER_HEALTH_VERSION_MISMATCH")
+        return status.model_copy(update=update)
 
 
 class HttpBrowserHarnessAdapter(_PrivateWorkerClient):
     """§§188, 380-383 — deterministic actuator over the pinned harness worker."""
 
     CAPABILITY = "browser_harness"
+    # Operational reporting limit for the last successful functional canary.
+    READINESS_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
     def __init__(
         self,
@@ -650,6 +728,7 @@ class StagehandAdapter(_PrivateWorkerClient):
     """
 
     CAPABILITY = "stagehand"
+    READINESS_MAX_AGE_MS = 24 * 60 * 60 * 1000
     PIN_ENDPOINT_DNS = True
 
     def __init__(

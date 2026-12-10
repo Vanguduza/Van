@@ -28,6 +28,7 @@ from van_gateway.browser.models import (
     ProfileLeaseHolderKind,
 )
 from van_gateway.browser.policy import BrowserPolicyEngine, BrowserPolicyError
+from van_gateway.browser.failure_diagnostics import safe_failure_diagnostic
 from van_gateway.browser.task_scope import TaskScopeError, scope_for_new_task
 from van_gateway.models import ActionClass
 from van_gateway.storage.db import Store
@@ -43,9 +44,11 @@ VERIFIED = "VERIFIED"
 #: ``browser_evidence`` under this kind and is read back as "the steps this task took". Only
 #: the ledger writes it; ``seal_evidence`` refuses it like the verdict kind.
 ROUTER_STEP_EVIDENCE_KIND = "interaction_router_step"
+FAILURE_DIAGNOSTIC_EVIDENCE_KIND = "assignment_failure_diagnostic"
 #: Kinds only VAN's own verifier / router may write. Compared case-insensitively and with
 #: surrounding whitespace ignored, so ``Interaction_Router_Step`` is the same reserved kind.
-RESERVED_EVIDENCE_KINDS = frozenset({VERIFICATION_EVIDENCE_KIND, ROUTER_STEP_EVIDENCE_KIND})
+RESERVED_EVIDENCE_KINDS = frozenset({VERIFICATION_EVIDENCE_KIND, ROUTER_STEP_EVIDENCE_KIND,
+                                    FAILURE_DIAGNOSTIC_EVIDENCE_KIND})
 
 #: Review I2 N-3. The statuses a task ends in. Nothing moves a task out of one of these.
 TERMINAL_TASK_STATUSES = frozenset({
@@ -546,6 +549,51 @@ class BrowserTaskService:
         )
         return task
 
+    async def record_failure_diagnostic(
+        self, *, task: BrowserTask, diagnostic: Any, assignment_id: str,
+        session_lease_ref: str, session_lease_generation: int, session_lease_released: bool,
+        now_ms: int | None = None,
+    ) -> BrowserEvidence:
+        """Keep bounded failure facts under the original task; never a passing verdict.
+
+        Unlike external page evidence, this contains only the closed diagnostic schema
+        and native correlation IDs. No page content or literal browser URL is retained.
+        The caller invokes this after ending the page, before recording the run outcome.
+        """
+        safe = safe_failure_diagnostic(diagnostic)
+        if safe is None:
+            raise BrowserPolicyError("browser_failure_diagnostic_invalid")
+        for value in (assignment_id, session_lease_ref):
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}", value):
+                raise BrowserPolicyError("browser_failure_correlation_invalid")
+        if type(session_lease_generation) is not int or session_lease_generation < 1 \
+                or type(session_lease_released) is not bool:
+            raise BrowserPolicyError("browser_failure_lease_invalid")
+        record = {"diagnostic": safe, "assignment_id": assignment_id,
+                  "session_lease_ref": session_lease_ref,
+                  "session_lease_generation": session_lease_generation,
+                  "session_lease_released": session_lease_released}
+        self.policy.assert_no_secrets(record, context="browser_failure_diagnostic")
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        evidence = BrowserEvidence(
+            evidence_id=new_id("browser_evidence"), task_id=task.task_id,
+            kind=FAILURE_DIAGNOSTIC_EVIDENCE_KIND, url_digest=digest({"task_domain": task.target_domain}),
+            extraction_digest=digest(record), source_trust="UNTRUSTED_WORKER_DIAGNOSTIC",
+            injection_assessment=InjectionAssessment.NONE_DETECTED, contains_secrets=False,
+            created_at_ms=now, detail=record,
+        )
+        await self.store.execute(
+            """INSERT INTO browser_evidence(
+              evidence_id, task_id, kind, url_digest, dom_digest, screenshot_digest,
+              extraction_digest, source_trust, injection_assessment, contains_secrets,
+              created_at_ms, evidence_json
+            ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, 0, ?, ?)""",
+            (evidence.evidence_id, task.task_id, evidence.kind, evidence.url_digest,
+             evidence.extraction_digest, evidence.source_trust, evidence.injection_assessment.value,
+             now, Store.dumps(record)),
+        )
+        return evidence
+
     async def seal_evidence(
         self,
         *,
@@ -652,8 +700,12 @@ class BrowserTaskService:
             )
             if row is None or str(row["task_id"]) != task.task_id:
                 detail = "sealed_evidence_not_found_for_task"
-            elif str(row["kind"]) == VERIFICATION_EVIDENCE_KIND:
+            elif str(row["kind"]).strip().casefold() == VERIFICATION_EVIDENCE_KIND:
                 detail = "verdict_is_not_observation_evidence"
+            elif str(row["kind"]).strip().casefold() == FAILURE_DIAGNOSTIC_EVIDENCE_KIND:
+                detail = "failure_diagnostic_is_not_observation_evidence"
+            elif is_reserved_evidence_kind(row["kind"]):
+                detail = "reserved_record_is_not_observation_evidence"
             else:
                 outcome, detail = VERIFIED, f"sealed_evidence:{evidence_id}"
         await self.record_verification(

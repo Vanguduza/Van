@@ -133,12 +133,13 @@ def enforce_task_scope(
 async def _harness_act(harness: Any, method: str, *args: Any, binding: dict[str, Any] | None) -> Any:
     """Call a bound Harness actuation; a Harness refusal (the target moved, changed, was
     covered, lost focus, or the page left the task scope) is an owner takeover, not a
-    worker error — nothing was actuated."""
+    worker error. Navigation or input may have been attempted before the refusal."""
     try:
         return await getattr(harness, method)(*args, binding=binding)
     except BrowserAdapterError as exc:
         if exc.code.endswith("_REFUSED"):
-            raise OwnerTakeoverRequired(f"HARNESS_REFUSED:{exc.detail or exc.code}") from exc
+            raise OwnerTakeoverRequired(f"HARNESS_REFUSED:{exc.detail or exc.code}",
+                                        failure_diagnostic=exc.failure_diagnostic) from exc
         raise
 
 
@@ -150,7 +151,8 @@ async def _harness_unbound(harness: Any, method: str, *args: Any) -> Any:
         return await getattr(harness, method)(*args)
     except BrowserAdapterError as exc:
         if exc.code.endswith("_REFUSED"):
-            raise OwnerTakeoverRequired(f"HARNESS_REFUSED:{exc.detail or exc.code}") from exc
+            raise OwnerTakeoverRequired(f"HARNESS_REFUSED:{exc.detail or exc.code}",
+                                        failure_diagnostic=exc.failure_diagnostic) from exc
         raise
 
 

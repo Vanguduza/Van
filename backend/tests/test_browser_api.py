@@ -425,11 +425,11 @@ async def test_worker_done_without_independent_observation_remains_unverifiable(
         projection = (await ac.get(f"/v1/browser/tasks/{task['task_id']}")).json()
         assert projection["task"]["status"] == "VERIFYING"
         assert projection["task"]["owner_success"] is False
-        assert projection["task"]["verification_state"] == "UNVERIFIED"
+        assert projection["task"]["verification_state"] == "UNVERIFIABLE"
         assert not any(row["kind"] == "ASSIGNMENT_COMPLETION" for row in projection["evidence"])
         listed = (await ac.get("/v1/browser/tasks")).json()
         assert listed[0]["owner_success"] is False
-        assert listed[0]["verification_state"] == "UNVERIFIED"
+        assert listed[0]["verification_state"] == "UNVERIFIABLE"
         from van_gateway.mission.models import SuccessContract, VerificationStatus
         from van_gateway.verification.production import build_mission_registry
 

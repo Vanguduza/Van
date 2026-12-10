@@ -42,6 +42,7 @@ from van_gateway.browser.models import (
     InjectionAssessment,
 )
 from van_gateway.browser.policy import BrowserPolicyEngine, BrowserPolicyError
+from van_gateway.browser.failure_diagnostics import safe_failure_diagnostic
 from van_gateway.models import ActionClass
 
 _RANK = {ActionClass.A1: 1, ActionClass.A2: 2, ActionClass.A3: 3, ActionClass.A4: 4, ActionClass.A5: 5}
@@ -122,6 +123,7 @@ class SubagentResult(BaseModel):
     steps: list[SubagentStep] = Field(default_factory=list)
     extraction: dict[str, Any] = Field(default_factory=dict)
     detail: str | None = None
+    failure_diagnostic: dict[str, Any] | None = None
     #: The independent verifier's outcome for a "done" claim, when one was made.
     verification_outcome: str | None = None
 
@@ -150,6 +152,10 @@ class OwnerTakeoverRequired(RuntimeError):
     class, so the step is not proposable and the run hands over to the owner (owner
     decision 2026-09-29 §9, lane 4) rather than ending as a generic worker error.
     """
+
+    def __init__(self, message: str, *, failure_diagnostic: Any = None) -> None:
+        super().__init__(message)
+        self.failure_diagnostic = safe_failure_diagnostic(failure_diagnostic)
 
 
 class ProposedAction(BaseModel):
@@ -292,11 +298,13 @@ class BrowserSubagentRunner:
                 return self._stop(
                     assignment, task, steps, extraction, SubagentStop.OWNER_TAKEOVER,
                     detail=str(exc),
+                    failure_diagnostic=exc.failure_diagnostic,
                 )
             except Exception as exc:  # noqa: BLE001 - a worker fault ends the task
                 return self._stop(
                     assignment, task, steps, extraction, SubagentStop.WORKER_ERROR,
                     detail=f"{type(exc).__name__}",
+                    failure_diagnostic=getattr(exc, "failure_diagnostic", None),
                 )
 
             if deadline_reached():
@@ -336,11 +344,13 @@ class BrowserSubagentRunner:
                 return self._stop(
                     assignment, task, steps, extraction, SubagentStop.OWNER_TAKEOVER,
                     detail=str(exc),
+                    failure_diagnostic=exc.failure_diagnostic,
                 )
             except Exception as exc:  # noqa: BLE001
                 return self._stop(
                     assignment, task, steps, extraction, SubagentStop.WORKER_ERROR,
                     detail=f"{type(exc).__name__}",
+                    failure_diagnostic=getattr(exc, "failure_diagnostic", None),
                 )
 
             # Page content is data. It cannot raise the class or carry secrets, and
@@ -450,10 +460,12 @@ class BrowserSubagentRunner:
         reason: SubagentStop,
         *,
         detail: str | None = None,
+        failure_diagnostic: Any = None,
     ) -> SubagentResult:
         return SubagentResult(
             assignment_id=assignment.assignment_id, task_id=task.task_id,
             stop_reason=reason, steps=steps, extraction=extraction, detail=detail,
+            failure_diagnostic=safe_failure_diagnostic(failure_diagnostic),
         )
 
 
