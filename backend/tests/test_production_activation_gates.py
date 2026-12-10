@@ -334,7 +334,7 @@ def _egress_gate() -> dict:
     return next(d for d in model["capability_decisions"] if d["decision"] == EGRESS)["gates"][0]
 
 
-def test_real_model_gates_every_browser_capability_on_egress_qualification_and_it_is_pending():
+def test_real_model_gates_every_browser_capability_when_egress_qualification_is_pending(tmp_path):
     from van_gateway.automation.production_gates import BROWSER_EGRESS_DECISION, CAPABILITY_DECISIONS
 
     assert BROWSER_EGRESS_DECISION == EGRESS
@@ -348,7 +348,19 @@ def test_real_model_gates_every_browser_capability_on_egress_qualification_and_i
         "egress_refuses_without_policy", "egress_policy_mac_enforced", "egress_refuses_websocket_and_write",
         "harness_uses_egress_proxy", "network_guard_canary", "egress_refuses_smuggling", "egress_refuses_other_users",
         "stagehand_isolated", "services_run_installed_code"}
-    state = evaluate_production_gates()
+    # Exercise the PENDING case with the real model in an isolated fixture.
+    # A deployed qualification receipt may legitimately change the live record.
+    import shutil
+    import yaml
+    source = GATE_MODEL.parents[1]
+    shutil.copytree(source / "docs/decisions", tmp_path / "docs/decisions")
+    pending = tmp_path / "docs/decisions" / EGRESS
+    record = yaml.safe_load(pending.read_text(encoding="utf-8"))
+    record["egress_qualification"] = {
+        "status": "PENDING", "qualify_report": None, "qualify_report_sha256": None,
+    }
+    pending.write_text(yaml.safe_dump(record), encoding="utf-8")
+    state = evaluate_production_gates(GATE_MODEL, tmp_path)
     gates = {(g["decision"], g["gate"]): g for g in state["capability_gates"]}
     assert gates[(EGRESS, "egress_qualification")]["status"] == "PENDING"
     for capability in ("browser_harness", "stagehand", "jev_browser_effect"):

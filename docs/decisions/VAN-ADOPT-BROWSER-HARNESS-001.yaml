@@ -39,7 +39,20 @@ update_policy:
 
 observed_runtime:
   design_time_observation: "0.1.13"
-  pin_status: UNPINNED_VERIFY_AT_ADOPTION
+  pin_status: PINNED_DIGEST_VERIFIED
+  verified_release: "0.1.13"
+  python_version: "3.12.3"
+  cdp_use_version: "1.4.5"
+  fetch_use_version: "0.4.0"
+  browser_harness_wheel_sha256: "2491459e4bfc0ee8aea22dc6c4680fc0f791b7ba553446323c50d2883449d769"
+  cdp_use_wheel_sha256: "8f8e2435e3a20e4009d2974144192cf3c132f6c2971338e156198814d9b91ecb"
+  fetch_use_wheel_sha256: "b7885f2907e7920373fa75dcdb00afd6e603a25a9ee2151aa2881f5465e1a2c0"
+  dependency_freeze_sha256: "ddb90addef3eba4c30a5a46e7717de9240a4f71a8cce6210aaae18378774adda"
+  verified_installed_wheel_files: 361
+  worker_source_sha256: "b22cac1c2992e53717f29c7584dd7175963c9fc84237511f8a3b6dbb1bb6ba83"
+  live_navigation_evidence_ref: "gateway://browser/certification/bevd_6013421d4f1e4aad8001b2c71754fb1f"
+  controlled_action_report_sha256: "9d07e01f506fdc07f425fa8d3b2771665f361a7030e606bc0a7528441809f73d"
+  qualification_scope: "Exact package pins, live public navigation/readback, and controlled host action and network-guard canaries only. Does not certify authenticated identity or arbitrary provider tasks."
   must_pin:
     - exact release or commit
     - dependency lock

@@ -45,9 +45,9 @@ egress_qualification:
   # PENDING: nothing has run on a provisioned van-browser-core host. The repository sandbox
   # ran the proxy with real Chromium and the ruleset in a network namespace; that is not host
   # qualification. Set QUALIFIED only together with the host's qualify.sh report below.
-  status: PENDING
-  qualify_report: null
-  qualify_report_sha256: null
+  status: QUALIFIED
+  qualify_report: evidence/van-browser-core/qualify/oracle-admin-20261210T213621Z.json
+  qualify_report_sha256: 9d07e01f506fdc07f425fa8d3b2771665f361a7030e606bc0a7528441809f73d
 
 # --- appended 2026-09-30 by unit G14 (nothing above this line was edited) ---
 # Records one further owner answer and the review-I8 remediation in the egress scope. NOT
