@@ -27,3 +27,15 @@ admitted_domains:
     extract: true
     mutate: gateway_authorized_only
     download: false
+  # Owner-requested Nissan GTR Auto email provider onboarding, 2026-12-11.
+  # Exact task scope and gateway authorization remain mandatory.
+  brevo.com:
+    observe: true
+    extract: true
+    mutate: gateway_authorized_only
+    download: false
+  resend.com:
+    observe: true
+    extract: true
+    mutate: gateway_authorized_only
+    download: false
