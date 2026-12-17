@@ -395,19 +395,45 @@ async def test_stagehand_envelope_pins_provider(tmp_path):
     assert seen["allow_unbounded_agent_loop"] is False
 
 
-async def test_browser_runtime_ready_requires_evidence(tmp_path):
-    """§§384, 386 — the canary pointer is what turns CONFIGURED into READY."""
+@pytest.mark.parametrize("capability", ["browser_harness", "stagehand"])
+async def test_browser_runtime_permanent_evidence_and_independent_health(tmp_path, capability):
     store = await make_store(tmp_path)
     registry = ExternalRuntimeRegistry(store)
-    adapter = HttpBrowserHarnessAdapter(
-        registry, base_url="http://127.0.0.1:9141", enabled=True, expected_version="0.1.13"
-    )
+    worker = {"status": 200, "version": "0.1.13"}
+
+    def handler(request):
+        assert request.url.path == "/health"
+        return httpx.Response(worker["status"], json={"ok": True, "runtime_version": worker["version"]})
+
+    kwargs = dict(base_url="http://127.0.0.1:9141", enabled=True,
+                  expected_version="0.1.13", transport=httpx.MockTransport(handler))
+    if capability == "stagehand":
+        adapter = StagehandAdapter(registry, **kwargs, model_provider="anthropic",
+                                   model_name="claude-sonnet-5",
+                                   production_gate=lambda: (True, "TEST_GATE_OPEN"))
+    else:
+        adapter = HttpBrowserHarnessAdapter(registry, **kwargs)
     assert (await adapter.status()).state is RuntimeState.CONFIGURED
-    await registry.record_evidence(
-        ReadinessEvidence(
-            capability="browser_harness",
-            evidence_pointer="gateway://browser/certification/1",
-            runtime_version="0.1.13",
-        )
-    )
-    assert (await adapter.status()).state is RuntimeState.READY
+    pointer = "gateway://browser/certification/1"
+    await registry.record_evidence(ReadinessEvidence(
+        capability=capability, evidence_pointer=pointer,
+        runtime_version="0.1.13", verified_at_ms=1,
+    ))
+    status = await adapter.status()
+    assert status.state is RuntimeState.READY
+    assert status.max_evidence_age_ms is None
+    assert status.verified_at_ms == 1
+    assert status.evidence_pointer == pointer
+    assert status.live_probe_success is True
+    worker["status"] = 503
+    status = await adapter.status()
+    assert status.state is RuntimeState.DEGRADED
+    assert status.verified_at_ms == 1
+    assert status.live_probe_success is False
+    worker["status"] = 200
+    worker["version"] = "0.1.14"
+    assert (await adapter.status()).state is RuntimeState.VERSION_MISMATCH
+    worker["version"] = "0.1.13"
+    status = await adapter.status()
+    assert status.state is RuntimeState.READY
+    assert status.verified_at_ms == 1

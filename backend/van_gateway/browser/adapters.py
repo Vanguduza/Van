@@ -523,7 +523,7 @@ class HttpBrowserHarnessAdapter(_PrivateWorkerClient):
 
     CAPABILITY = "browser_harness"
     # Operational reporting limit for the last successful functional canary.
-    READINESS_MAX_AGE_MS = 24 * 60 * 60 * 1000
+    READINESS_MAX_AGE_MS = None  # Owner policy: qualification does not expire with time.
 
     def __init__(
         self,
@@ -728,7 +728,7 @@ class StagehandAdapter(_PrivateWorkerClient):
     """
 
     CAPABILITY = "stagehand"
-    READINESS_MAX_AGE_MS = 24 * 60 * 60 * 1000
+    READINESS_MAX_AGE_MS = None  # Owner policy: qualification does not expire with time.
     PIN_ENDPOINT_DNS = True
 
     def __init__(
