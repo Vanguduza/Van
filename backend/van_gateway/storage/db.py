@@ -9,7 +9,79 @@ from typing import Any, AsyncIterator
 
 import aiosqlite
 
-SCHEMA_VERSION = 55
+SCHEMA_VERSION = 56
+
+BROWSER_ORCHESTRATION_MIGRATION_56 = """
+CREATE TABLE IF NOT EXISTS browser_capability_manifests (
+  capability_id TEXT PRIMARY KEY,
+  manifest_json TEXT NOT NULL,
+  source TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS browser_workflows (
+  workflow_id TEXT PRIMARY KEY,
+  objective_text TEXT NOT NULL,
+  objective_digest TEXT NOT NULL,
+  interpreted_json TEXT NOT NULL,
+  workflow_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  selected_capabilities_json TEXT NOT NULL,
+  session_context_json TEXT NOT NULL,
+  checkpoint_json TEXT NOT NULL,
+  verification_json TEXT,
+  execution_record_json TEXT,
+  error_code TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  completed_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_browser_workflows_status
+  ON browser_workflows(status, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS browser_workflow_receipts (
+  receipt_id TEXT PRIMARY KEY,
+  workflow_id TEXT NOT NULL REFERENCES browser_workflows(workflow_id),
+  step_id TEXT NOT NULL,
+  capability_id TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  mutating INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  failure_class TEXT,
+  evidence_ref TEXT,
+  receipt_json TEXT NOT NULL,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_browser_workflow_receipts_wf
+  ON browser_workflow_receipts(workflow_id, created_at_ms);
+
+CREATE TABLE IF NOT EXISTS browser_workflow_patterns (
+  pattern_id TEXT PRIMARY KEY,
+  pattern_key TEXT NOT NULL UNIQUE,
+  task_class TEXT NOT NULL,
+  domain_pattern TEXT NOT NULL,
+  template_json TEXT NOT NULL,
+  capabilities_json TEXT NOT NULL,
+  extraction_schema_json TEXT,
+  recovery_rules_json TEXT,
+  success_count INTEGER NOT NULL DEFAULT 0,
+  failure_count INTEGER NOT NULL DEFAULT 0,
+  avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+  last_verified_at_ms INTEGER NOT NULL,
+  site_fingerprint TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_browser_workflow_patterns_lookup
+  ON browser_workflow_patterns(task_class, domain_pattern);
+"""
 
 MIGRATION_41 = """
 CREATE TABLE IF NOT EXISTS automation_owner_plans (
@@ -2541,6 +2613,7 @@ MIGRATIONS: dict[int, str] = {
     53: BROWSER_HARDENING_MIGRATION_38,
     54: ACQUISITION_MIGRATION_31,
     55: ACQUISITION_MIGRATION_32,
+    56: BROWSER_ORCHESTRATION_MIGRATION_56,
 
 }
 

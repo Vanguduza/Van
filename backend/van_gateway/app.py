@@ -601,6 +601,8 @@ def create_app() -> FastAPI:
         # Owner decision 2026-09-29 §7 — a worker's "done" is a claim; this independent
         # read-back verifier is the only thing that turns it into COMPLETED.
         verifier=IndependentPostconditionVerifier(automation_health.harness),
+        harness_adapter=automation_health.harness,
+        stagehand_adapter=automation_health.stagehand,
     )
     # Programme B / B5 — the interaction router rides on the same harness and Stagehand
     # adapters; it has no browser of its own. The eligibility classifier (B2) is imported
@@ -1242,6 +1244,7 @@ def create_app() -> FastAPI:
     app.include_router(automation_worker.router)
     app.include_router(temporal_automation.router)
     app.include_router(browser.router)
+    app.include_router(browser.orchestration_router)
     app.include_router(build_interaction_routes(browser, browser_interaction))
     if browser_stream_grants is not None:
         # Rev 1.5 §§22.2, 22.3 — what Hermes is handed when it drives the owner's
@@ -1579,8 +1582,11 @@ def create_app() -> FastAPI:
             # to bind assignments and read sealed evidence. A presented internal
             # credential must hold BROWSER scope; a wrong scope cannot fall through
             # to device auth. Without one, retain the owner's existing device path.
-            if internal_present and re.fullmatch(
-                r"/v1/browser/tasks/[^/]+(?:/evidence)?", path
+            if internal_present and (
+                re.fullmatch(r"/v1/browser/tasks/[^/]+(?:/evidence)?", path)
+                or re.fullmatch(r"/v1/browser/capabilities(?:/.*)?", path)
+                or re.fullmatch(r"/v1/browser/orchestration(?:/.*)?", path)
+                or re.fullmatch(r"/v1/browser/acquisition/.+", path)
             ):
                 return ControlScope.BROWSER
             return None

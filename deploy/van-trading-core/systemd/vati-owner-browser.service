@@ -1,0 +1,32 @@
+[Unit]
+Description=VAN Persistent Owner Browser Worker (:99 CDP 9225)
+Requires=vati-owner-browser.socket meta-muse-owner-browser.service dial-browser-vpn.service
+After=vati-owner-browser.socket meta-muse-owner-browser.service dial-browser-vpn.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/libexec/dial-browser-vpn-runner exec /usr/sbin/runuser -u dial-browser --preserve-environment -- /usr/bin/env NODE_PATH=/opt/dial-browser-runtime/node_modules VAN_OWNER_BROWSER_CDP_URL=http://127.0.0.1:9225 VAN_OWNER_DISPLAY=:99 VAN_HARNESS_FENCE_KEY_FILE=/var/lib/dial-browser/secrets/owner-fence.key VAN_OWNER_EVIDENCE_DIR=/var/lib/dial-browser/evidence /usr/bin/node /opt/van-owner-browser/owner_browser_service.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=30
+TimeoutStopSec=15
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SETUID CAP_SETGID
+AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SETUID CAP_SETGID
+ReadOnlyPaths=/opt/van-owner-browser /opt/dial-browser-runtime /etc/dial-browser
+ReadWritePaths=/var/lib/dial-browser/evidence /var/lib/dial-browser/secrets
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+
+MemoryMax=384M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

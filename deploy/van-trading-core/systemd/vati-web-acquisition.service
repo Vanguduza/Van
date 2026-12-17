@@ -7,6 +7,9 @@ Wants=network-online.target
 Type=simple
 User=van-acquisition
 Group=van-acquisition
+Environment=HOME=/var/lib/van-acquisition
+Environment=XDG_CACHE_HOME=/var/lib/van-acquisition/.cache
+Environment=XDG_CONFIG_HOME=/var/lib/van-acquisition/.config
 EnvironmentFile=/opt/van-trading/config/web-acquisition.env
 WorkingDirectory=/opt/van-web-acquisition
 ExecStart=/opt/van-web-acquisition/venv/bin/python /opt/van-web-acquisition/acquisition_service.py
@@ -20,7 +23,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/run/van-acquisition /var/log/van-trading/acquisition /var/lib/van-acquisition
-ReadOnlyPaths=/opt/van-web-acquisition /opt/van-trading/config/web-acquisition.env
+ReadOnlyPaths=/opt/van-web-acquisition /opt/van-trading/config/web-acquisition.env /opt/van-browser-runtime/browsers
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 # Defense in depth: public acquisition cannot reach estate/private/metadata ranges.
 # Loopback is retained only because the service itself listens on 127.0.0.1 and
@@ -33,8 +36,10 @@ IPAddressDeny=169.254.0.0/16
 IPAddressDeny=100.64.0.0/10
 IPAddressDeny=fc00::/7
 IPAddressDeny=fe80::/10
-RestrictNamespaces=true
+# Chromium's sandbox creates user, PID and network namespaces.
+RestrictNamespaces=user pid net
 LockPersonality=true
+MemoryDenyWriteExecute=false
 CapabilityBoundingSet=
 AmbientCapabilities=
 UMask=0077

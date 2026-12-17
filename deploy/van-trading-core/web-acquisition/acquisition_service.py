@@ -180,7 +180,12 @@ def _katana_version() -> str | None:
         return None
     try:
         done = subprocess.run(
-            [str(path), "-version"], capture_output=True, text=True, timeout=5, check=False
+            [str(path), "-version"], capture_output=True, text=True, timeout=5, check=False,
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": os.environ.get("HOME", "/var/lib/van-acquisition"),
+                "XDG_CONFIG_HOME": os.environ.get("XDG_CONFIG_HOME", "/var/lib/van-acquisition/.config"),
+            },
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -204,7 +209,7 @@ def health() -> dict[str, Any]:
         "katana": katana,
         "katana_expected": KATANA_EXPECTED,
         "katana_ready": katana == KATANA_EXPECTED,
-        "chromium_ready": bool(CHROMIUM and Path(CHROMIUM).is_file()),
+        "chromium_ready": bool(CHROMIUM and Path(CHROMIUM).is_file() and os.access(CHROMIUM, os.X_OK)),
         "bind": BIND,
         "auth_surface": False,
         "challenge_solver_enabled": False,
@@ -255,7 +260,7 @@ def scrapling_browser(body: dict[str, Any], domain: str) -> dict[str, Any]:
     """Public dynamic fallback only; no profile, cookie or credential input exists."""
     url = safe_url(body.get("url"), domain)
     assert_public_resolution(url)
-    if not CHROMIUM or not Path(CHROMIUM).is_file():
+    if not CHROMIUM or not Path(CHROMIUM).is_file() or not os.access(CHROMIUM, os.X_OK):
         raise WorkerError("CHROMIUM_EXECUTABLE_UNAVAILABLE", 503)
     timeout_ms = max(1_000, min(int(body.get("timeout_ms", 30_000)), 60_000))
     try:
@@ -263,6 +268,7 @@ def scrapling_browser(body: dict[str, Any], domain: str) -> dict[str, Any]:
         page = DynamicFetcher.fetch(
             url,
             executable_path=CHROMIUM,
+            headless=True,
             timeout=timeout_ms,
             network_idle=bool(body.get("network_idle", True)),
             page_setup=browser_public_guard(domain),
@@ -555,13 +561,18 @@ def katana_recon(body: dict[str, Any], domain: str) -> dict[str, Any]:
         KATANA_BIN, "-u", url, "-d", str(depth), "-ct", f"{duration}s",
         "-jc", "-jsonl", "-omit-raw", "-omit-body", "-silent",
         "-e", "private-ips", "-fs", "rdn", "-c", "2", "-p", "1",
-        "-rl", "5", "-mdp", "500", "-duc",
+        "-rl", "5", "-duc",
         "-mrs", str(2 * 1024 * 1024), "-timeout", "10", "-retry", "1",
     ]
     try:
         done = subprocess.run(
             cmd, capture_output=True, text=True, timeout=duration + 10, check=False,
-            env={"PATH": os.environ.get("PATH", "")},
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": os.environ.get("HOME", "/var/lib/van-acquisition"),
+                "XDG_CONFIG_HOME": os.environ.get("XDG_CONFIG_HOME", "/var/lib/van-acquisition/.config"),
+                "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME", "/var/lib/van-acquisition/.cache"),
+            },
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise WorkerError("KATANA_RECON_FAILED", 502) from exc

@@ -39,3 +39,20 @@ admitted_domains:
     extract: true
     mutate: gateway_authorized_only
     download: false
+read_only_observed_domains:
+  cipz.pfms.gov.zw:
+    observe: true
+    extract: true
+    mutate: deny_until_explicitly_admitted
+    download: false
+    notes: "Zimbabwe Companies and Intellectual Property portal — read-only discovery & owner-assisted :99 handover only; submissions require explicit owner authorisation."
+  example.com:
+    observe: true
+    extract: true
+    mutate: deny_until_explicitly_admitted
+    download: false
+  iana.org:
+    observe: true
+    extract: true
+    mutate: deny_until_explicitly_admitted
+    download: false

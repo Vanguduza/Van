@@ -1,0 +1,10 @@
+[Unit]
+Description=VAN Persistent Owner Browser Socket (loopback bridge into :99 Gluetun namespace)
+
+[Socket]
+ListenStream=127.0.0.1:9144
+ReusePort=true
+Backlog=32
+
+[Install]
+WantedBy=sockets.target

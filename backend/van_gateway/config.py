@@ -215,6 +215,10 @@ class Settings(BaseSettings):
     computer_worker_qualification_file: str = ""
     browser_acquisition_base_url: str = "http://127.0.0.1:9143"
     browser_acquisition_expected_version: str = ""
+    browser_owner_persistent_base_url: str = "http://127.0.0.1:9144"
+    browser_owner_persistent_fence_key_file: str = "/home/ubuntu/.config/van/harness-fence.key"
+    browser_local_harness_base_url: str = "http://127.0.0.1:9141"
+    browser_local_harness_fence_key_file: str = "/home/ubuntu/.config/van/harness-fence.key"
 
     # Hermes-governed ARTEMIS Android console. The raw UI remains on Netcup loopback;
     # VAN Gateway reaches only the authenticated private-overlay proxy. Android never

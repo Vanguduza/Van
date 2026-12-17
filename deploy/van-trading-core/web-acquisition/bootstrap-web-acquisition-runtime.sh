@@ -46,7 +46,7 @@ PY
 install -d -o root -g van-acquisition -m 0750 "$BASE"
 install -d -o van-acquisition -g van-acquisition -m 0700 /run/van-acquisition
 install -d -o van-acquisition -g van-acquisition -m 0750 /var/log/van-trading/acquisition
-install -d -o van-acquisition -g van-acquisition -m 0700 /var/lib/van-acquisition/storage
+install -d -o van-acquisition -g van-acquisition -m 0700 /var/lib/van-acquisition /var/lib/van-acquisition/storage /var/lib/van-acquisition/.cache /var/lib/van-acquisition/.config
 
 install -o root -g root -m 0755 "$HERE/acquisition_service.py" "$BASE/acquisition_service.py"
 install -o root -g root -m 0644 "$HERE/requirements.txt" "$BASE/requirements.txt"
@@ -69,11 +69,37 @@ for package, version in expected.items():
 print("DEPENDENCY_PINS_OK")
 PY
 
+# Verify or install pinned Katana 1.4.0 binary with SHA-256 verification.
+if [[ ! -x /usr/local/bin/katana ]] || ! env HOME=/var/lib/van-acquisition /usr/local/bin/katana -version 2>&1 | grep -q "1.4.0"; then
+  tmp_katana="$(mktemp -d)"
+  arch="$(uname -m)"
+  if [[ "$arch" == "aarch64" || "$arch" == "arm64" ]]; then
+    katana_zip="katana_1.4.0_linux_arm64.zip"
+    katana_sha="9258d34e0e0be56792279d640d6ea9f0045888d8cf586a55c96fcc7966f4390c"
+  else
+    katana_zip="katana_1.4.0_linux_amd64.zip"
+    katana_sha=""
+  fi
+  if [[ -n "$katana_sha" ]]; then
+    curl -fsSL "https://github.com/projectdiscovery/katana/releases/download/v1.4.0/${katana_zip}" -o "$tmp_katana/$katana_zip"
+    echo "${katana_sha}  $tmp_katana/$katana_zip" | sha256sum -c -
+    python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extract('katana', sys.argv[2])" "$tmp_katana/$katana_zip" "$tmp_katana"
+    install -o root -g root -m 0755 "$tmp_katana/katana" /usr/local/bin/katana
+  fi
+  rm -rf "$tmp_katana"
+fi
+
 chromium=""
 if [[ -f "$BROWSER_CONFIG" ]]; then
   chromium="$(sed -n 's/^VAN_CHROMIUM_EXECUTABLE=//p' "$BROWSER_CONFIG" | tail -n1)"
 fi
 if [[ -n "$chromium" && -x "$chromium" ]]; then
+  # Grant narrow traverse/read-execute ACLs only on the shared browser binaries,
+  # keeping browser profiles and secrets isolated from van-acquisition.
+  if command -v setfacl >/dev/null 2>&1; then
+    setfacl -m u:van-acquisition:--x /opt/van-browser-runtime || true
+    setfacl -R -m u:van-acquisition:rX /opt/van-browser-runtime/browsers || true
+  fi
   python3 - "$CONFIG" "$chromium" <<'PY'
 import re, sys
 path, chromium=sys.argv[1:]

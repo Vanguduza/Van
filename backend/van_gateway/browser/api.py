@@ -77,6 +77,11 @@ from van_gateway.browser.subagent import (
     SubagentStop,
     SubagentWorker,
 )
+from van_gateway.browser.capability_registry import DynamicCapabilityRegistry
+from van_gateway.browser.httpx_adapter import ScopedHttpxAdapter
+from van_gateway.browser.orchestration_api import build_orchestration_router
+from van_gateway.browser.owner_browser_adapter import HttpOwnerPersistentBrowserAdapter
+from van_gateway.browser.workflow_engine import BrowserOrchestrationEngine
 from van_gateway.config import Settings
 from van_gateway.decisions.service import DecisionCreate, DecisionService, DecisionStatus
 from van_gateway.models import ActionClass
@@ -287,6 +292,8 @@ class BrowserApi:
         decisions: DecisionService | None = None,
         binder: Any | None = None,
         verifier: Any | None = None,
+        harness_adapter: Any | None = None,
+        stagehand_adapter: Any | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
@@ -302,11 +309,47 @@ class BrowserApi:
         self.acquisition = AcquisitionFrontier(store)
         self.acquisition_evidence = AcquisitionEvidenceLedger(store)
         self.domain_skills = DomainSkillRegistry(store)
+        runtime_reg = ExternalRuntimeRegistry(store)
         self.acquisition_runtime = HttpAcquisitionRuntimeAdapter(
-            ExternalRuntimeRegistry(store),
+            runtime_reg,
             base_url=settings.browser_acquisition_base_url,
             enabled=settings.browser_enabled,
             expected_version=settings.browser_acquisition_expected_version or None,
+        )
+        self.httpx_adapter = ScopedHttpxAdapter(policy=self.policy)
+        fence_key_file = (
+            getattr(settings, "browser_owner_persistent_fence_key_file", "")
+            or getattr(settings, "browser_harness_fence_key_file", "")
+        )
+        self.owner_browser_adapter = HttpOwnerPersistentBrowserAdapter(
+            runtime_reg,
+            base_url=getattr(settings, "browser_owner_persistent_base_url", "http://127.0.0.1:9144"),
+            enabled=settings.browser_enabled,
+            fence_key_file=fence_key_file,
+            policy=self.policy,
+        )
+        local_harness_url = getattr(settings, "browser_local_harness_base_url", "http://127.0.0.1:9141")
+        self.capability_registry = DynamicCapabilityRegistry(
+            store,
+            policy=self.policy,
+            httpx_adapter=self.httpx_adapter,
+            acquisition_runtime=self.acquisition_runtime,
+            harness_adapter=harness_adapter,
+            stagehand_adapter=stagehand_adapter,
+            owner_browser_adapter=self.owner_browser_adapter,
+            local_harness_url=local_harness_url,
+        )
+        self.orchestrator = BrowserOrchestrationEngine(
+            store,
+            registry=self.capability_registry,
+            broker=self.broker,
+            policy=self.policy,
+            httpx_adapter=self.httpx_adapter,
+            acquisition_runtime=self.acquisition_runtime,
+            harness_adapter=harness_adapter,
+            stagehand_adapter=stagehand_adapter,
+            owner_browser_adapter=self.owner_browser_adapter,
+            local_harness_url=local_harness_url,
         )
         self.worker = worker
         #: Owner decision 2026-09-29 §7 — the independent postcondition verifier. None means
@@ -317,6 +360,7 @@ class BrowserApi:
         self.decisions = decisions
         self.router = APIRouter(prefix="/v1/browser", tags=["browser"])
         self._install_routes()
+        self.orchestration_router = build_orchestration_router(self.orchestrator, self.settings)
 
     # ------------------------------------------------------------- guards
 

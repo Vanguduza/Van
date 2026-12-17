@@ -38,16 +38,22 @@ SERVICE_VERSION = "van-web-acquisition-worker/1.1.0"
 EVIDENCE_DIR = ROOT / "artifacts" / "runtime"
 
 
-async def run(target_url: str, crawl_url: str | None = None) -> int:
+async def run(
+    target_url: str,
+    crawl_url: str | None = None,
+    dynamic_url: str | None = None,
+    recon_url: str | None = None,
+) -> int:
     parsed = urlparse(target_url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         print("FAIL: --url must be an http(s) public canary URL")
         return 2
-    if crawl_url is not None:
-        crawl_parsed = urlparse(crawl_url)
-        if crawl_parsed.scheme not in {"http", "https"} or not crawl_parsed.hostname:
-            print("FAIL: --crawl-url must be an http(s) public canary URL")
-            return 2
+    for flag, extra_url in (("--crawl-url", crawl_url), ("--dynamic-url", dynamic_url), ("--recon-url", recon_url)):
+        if extra_url is not None:
+            extra_parsed = urlparse(extra_url)
+            if extra_parsed.scheme not in {"http", "https"} or not extra_parsed.hostname:
+                print(f"FAIL: {flag} must be an http(s) public canary URL")
+                return 2
 
     settings = get_settings()
     if not settings.browser_enabled:
@@ -211,6 +217,113 @@ async def run(target_url: str, crawl_url: str | None = None) -> int:
             "live_qualified": True,
         }
 
+    dynamic_receipt = None
+    if dynamic_url is not None:
+        dyn_item = await frontier.enqueue(
+            dynamic_url,
+            profile_alias="public_research",
+            source="LIVE_DYNAMIC_CERTIFICATION",
+            priority=100,
+            max_attempts=1,
+        )
+        try:
+            dyn_res = await adapter.fetch_browser(dyn_item)
+        except AcquisitionRuntimeError as exc:
+            print(f"FAIL Scrapling dynamic browser canary: {exc}")
+            return 1
+        dyn_digest = str(dyn_res.get("content_digest") or "")
+        if not dyn_digest.startswith("sha256:") or int(dyn_res.get("byte_size") or 0) <= 0:
+            print("FAIL Scrapling dynamic browser canary returned no payload")
+            return 1
+        if dyn_res.get("contains_secrets") is not False:
+            print("FAIL Scrapling dynamic browser canary violated secret boundary")
+            return 1
+        dyn_ev = await ledger.record(
+            item_id=dyn_item.item_id,
+            kind="WEB_ACQUISITION_DYNAMIC_CERTIFICATION",
+            content_digest=dyn_digest,
+            source_url=dynamic_url,
+            route=AcquisitionRoute.SCRAPLING_BROWSER,
+            byte_size=int(dyn_res.get("byte_size") or 0),
+            detail={"service": observed_service, "scrapling": health.get("scrapling"), "chromium_ready": health.get("chromium_ready")},
+        )
+        chain = await ledger.verify_chain()
+        if chain.get("ok") is not True:
+            print(f"FAIL dynamic evidence chain: {chain}")
+            return 1
+        dyn_pointer = f"web-acquisition-evidence://{dyn_ev.evidence_id}"
+        await registry.record_evidence(
+            ReadinessEvidence(
+                capability="web_acquisition_scrapling_browser",
+                evidence_pointer=dyn_pointer,
+                runtime_version=str(health.get("scrapling") or "0.4.15"),
+                contains_secrets=False,
+            )
+        )
+        dynamic_receipt = {
+            "url_digest": dyn_item.url_digest,
+            "byte_size": int(dyn_res.get("byte_size") or 0),
+            "evidence_pointer": dyn_pointer,
+            "content_digest": dyn_digest,
+            "live_qualified": True,
+        }
+
+    recon_receipt = None
+    if recon_url is not None:
+        recon_item = await frontier.enqueue(
+            recon_url,
+            profile_alias="public_research",
+            source="LIVE_KATANA_CERTIFICATION",
+            priority=100,
+            max_attempts=1,
+        )
+        try:
+            recon_res = await adapter.recon(recon_item, depth=1)
+        except AcquisitionRuntimeError as exc:
+            print(f"FAIL Katana recon canary: {exc}")
+            return 1
+        if recon_res.get("contains_secrets") is not False:
+            print("FAIL Katana recon canary violated secret boundary")
+            return 1
+        if str(recon_res.get("katana_version") or "") != "1.4.0":
+            print("FAIL Katana canary version mismatch")
+            return 1
+        import hashlib as _hl
+        recon_digest = "sha256:" + _hl.sha256(json.dumps(recon_res, sort_keys=True).encode()).hexdigest()
+        recon_ev = await ledger.record(
+            item_id=recon_item.item_id,
+            kind="WEB_ACQUISITION_KATANA_CERTIFICATION",
+            content_digest=recon_digest,
+            source_url=recon_url,
+            route=AcquisitionRoute.KATANA_RECON,
+            byte_size=len(json.dumps(recon_res).encode()),
+            detail={
+                "katana_version": recon_res.get("katana_version"),
+                "endpoint_count": recon_res.get("endpoint_count"),
+                "depth": recon_res.get("depth"),
+            },
+        )
+        chain = await ledger.verify_chain()
+        if chain.get("ok") is not True:
+            print(f"FAIL Katana evidence chain: {chain}")
+            return 1
+        recon_pointer = f"web-acquisition-evidence://{recon_ev.evidence_id}"
+        await registry.record_evidence(
+            ReadinessEvidence(
+                capability="web_acquisition_katana",
+                evidence_pointer=recon_pointer,
+                runtime_version=str(recon_res.get("katana_version") or "1.4.0"),
+                contains_secrets=False,
+            )
+        )
+        recon_receipt = {
+            "url_digest": recon_item.url_digest,
+            "endpoint_count": int(recon_res.get("endpoint_count") or 0),
+            "evidence_pointer": recon_pointer,
+            "content_digest": recon_digest,
+            "live_qualified": True,
+        }
+
     pointer = f"web-acquisition-evidence://{evidence.evidence_id}"
     await registry.record_evidence(
         ReadinessEvidence(
@@ -231,8 +344,11 @@ async def run(target_url: str, crawl_url: str | None = None) -> int:
         "crawlee_version": health.get("crawlee"),
         "crawlee_ready": bool(health.get("crawlee_ready")),
         "crawlee_canary": crawl_receipt,
+        "chromium_ready": bool(health.get("chromium_ready")),
+        "dynamic_canary": dynamic_receipt,
         "katana_version": health.get("katana"),
         "katana_ready": bool(health.get("katana_ready")),
+        "katana_canary": recon_receipt,
         "auth_surface": False,
         "challenge_solver_enabled": False,
         "canary_url_digest": item.url_digest,
@@ -255,8 +371,18 @@ def main() -> int:
         default=None,
         help="Optional public multi-page site used for a bounded Crawlee canary.",
     )
+    parser.add_argument(
+        "--dynamic-url",
+        default=None,
+        help="Optional public JS-rendered site used for a Scrapling dynamic browser canary.",
+    )
+    parser.add_argument(
+        "--recon-url",
+        default=None,
+        help="Optional public site used for a bounded Katana recon canary.",
+    )
     args = parser.parse_args()
-    return asyncio.run(run(args.url, args.crawl_url))
+    return asyncio.run(run(args.url, args.crawl_url, args.dynamic_url, args.recon_url))
 
 
 if __name__ == "__main__":
