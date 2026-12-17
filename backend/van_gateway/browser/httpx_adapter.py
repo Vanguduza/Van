@@ -41,6 +41,9 @@ class _StructureParser(HTMLParser):
         self.in_script_or_style = False
         self.in_noscript = False
         self.title_parts: list[str] = []
+        self.headings: list[str] = []
+        self._heading_tag = None
+        self._heading_parts: list[str] = []
         self.text_parts: list[str] = []
         self.noscript_parts: list[str] = []
         self.links: list[dict[str, str]] = []
@@ -53,6 +56,9 @@ class _StructureParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
         attr = {k.lower(): (v or "") for k, v in attrs}
+        if t in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self._heading_tag = t
+            self._heading_parts = []
         if t == "title":
             self.in_title = True
         elif t in ("script", "style"):
@@ -85,6 +91,11 @@ class _StructureParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
+        if t == self._heading_tag:
+            value = " ".join(" ".join(self._heading_parts).split())[:512]
+            if value and len(self.headings) < 64:
+                self.headings.append(value)
+            self._heading_tag = None
         if t == "title":
             self.in_title = False
         elif t in ("script", "style"):
@@ -100,6 +111,8 @@ class _StructureParser(HTMLParser):
             self._current_form = None
 
     def handle_data(self, data: str) -> None:
+        if self._heading_tag and not self.in_script_or_style and len(self._heading_parts) < 128:
+            self._heading_parts.append(data[:512])
         if self.in_title:
             self.title_parts.append(data)
         if self.in_noscript:
@@ -269,6 +282,7 @@ class ScopedHttpxAdapter:
             "final_url": current_url,
             "content_type": response.headers.get("content-type", ""),
             "title": title,
+            "headings": parser.headings,
             "text_excerpt": visible_text,
             "content_digest": "sha256:" + hashlib.sha256(raw_bytes).hexdigest(),
             "byte_size": len(raw_bytes),

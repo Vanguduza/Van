@@ -248,3 +248,22 @@ def test_failure_classification_covers_all_15_categories():
     assert len(set(cases.values())) == 15
     for (code, detail), expected in cases.items():
         assert classify_failure(code, detail) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heading", [False, True])
+async def test_requested_structured_evidence(tmp_path, monkeypatch, heading):
+    monkeypatch.setenv("VAN_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("VAN_DEVICE_SECRET_FERNET_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    try:
+        api = _make_api_with_mocks(await make_store(tmp_path))
+        html = "<html><head><title>Example Domain</title></head><body>" + ("<h1>Example heading</h1>" if heading else "<p>Content</p>") + "</body></html>"
+        api.httpx_adapter.transport = httpx.MockTransport(lambda req: httpx.Response(200, text=html))
+        wf = await api.orchestrator.orchestrate("Retrieve page title and heading", urls=["https://example.com/"])
+        assert wf.verification["checks"]["requested_title_present"]
+        assert wf.verification["checks"]["requested_heading_present"] == heading
+        assert wf.status is (WorkflowStatus.VERIFIED if heading else WorkflowStatus.FAILED)
+        assert any(m["reason"] == "recover_missing_requested_fields" for m in wf.modifications)
+    finally:
+        get_settings.cache_clear()

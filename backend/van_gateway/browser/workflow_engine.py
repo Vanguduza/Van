@@ -663,6 +663,18 @@ class BrowserOrchestrationEngine:
                 idempotency_key=f"{workflow_id}:step_public_acquire",
                 fallback_capabilities=["httpx_http", "scrapling_http", "scrapling_dynamic"],
             ))
+            # Recover missing structured evidence using a scoped HTML parser.
+            steps.append(WorkflowStep(
+                step_id="step_structured_evidence",
+                name="Recover missing requested structured evidence",
+                capability_id="httpx_http",
+                operation="http_get",
+                inputs=dict(base_inputs),
+                depends_on=["step_public_acquire"],
+                condition="if_requested_fields_missing",
+                execution_group=1,
+                idempotency_key=f"{workflow_id}:step_structured_evidence",
+            ))
             # Adaptive JS fallback step ready if HTTP detects JS shell
             steps.append(WorkflowStep(
                 step_id="step_adaptive_js_fallback",
@@ -1113,6 +1125,13 @@ class BrowserOrchestrationEngine:
             for step in grp_steps:
                 if step.status in {StepStatus.COMPLETED, StepStatus.VERIFIED, StepStatus.SKIPPED}:
                     continue
+                if step.condition == "if_requested_fields_missing":
+                    checks = self._verify_workflow_outcome(wf)["checks"]
+                    missing = any(not v for k, v in checks.items() if k.startswith("requested_"))
+                    if not missing or any(s.status is StepStatus.BLOCKED for s in wf.steps):
+                        step.status = StepStatus.SKIPPED
+                        continue
+                    wf.modifications.append({"at_ms": int(time.time() * 1000), "reason": "recover_missing_requested_fields", "triggered_by": step.step_id})
                 if step.condition == "if_dynamic_needed" and not dynamic_needed:
                     step.status = StepStatus.SKIPPED
                     continue
@@ -1333,6 +1352,17 @@ class BrowserOrchestrationEngine:
                 host = (urlsplit(url_out).hostname or "").lower().rstrip(".")
                 if host and not any(host == d or host.endswith("." + d) for d in expected_domains):
                     checks["domain_scope_matched"] = False
+        # Acquisition evidence alone does not prove explicitly requested fields.
+        import re
+        objective = wf.objective.lower()
+        def has_field(keys):
+            return any(isinstance(s.output.get(k), str) and s.output[k].strip()
+                       or isinstance(s.output.get(k), list) and any(isinstance(v, str) and v.strip() for v in s.output[k])
+                       for s in ran_steps for k in keys)
+        if re.search(r"\b(?:page title|title)\b", objective):
+            checks["requested_title_present"] = has_field(("title", "page_title"))
+        if re.search(r"\b(?:heading|headings|h1)\b", objective):
+            checks["requested_heading_present"] = has_field(("heading", "headings", "h1"))
         verified = all(checks.values())
         return {
             "verified": verified,
