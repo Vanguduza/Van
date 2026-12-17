@@ -37,6 +37,7 @@ from van_gateway.browser.models import AutonomyTier, BrowserStrategy, BrowserTas
 from van_gateway.browser.policy import BrowserPolicyEngine, BrowserPolicyError
 from van_gateway.browser.selector import BrowserCapabilitySelector, ToolSelectionPlan
 from van_gateway.browser.service import BrowserSessionBroker
+from van_gateway.browser.task_scope import TaskScopeError, scope_for_new_task, url_scope_violation
 from van_gateway.models import ActionClass
 from van_gateway.storage.db import Store
 
@@ -1014,6 +1015,18 @@ class BrowserOrchestrationEngine:
             if adapter is None or (not adapter.enabled or not adapter.configured):
                 raise BrowserAdapterError("BROWSER_HARNESS_UNAVAILABLE")
             profile_alias = str(inputs.get("profile_alias") or "public_research")
+            if not target_domain:
+                raise BrowserPolicyError("browser_target_domain_missing")
+            self.policy.check_task(profile_alias=profile_alias, strategy=BrowserStrategy.HARNESS,
+                                   tier=AutonomyTier.L1_HARNESS_DETERMINISTIC,
+                                   action_class=ActionClass.A2, target_domain=target_domain,
+                                   mutating=False)
+            try:
+                parts = urlsplit(url)
+                declared = [f"{parts.scheme}://{parts.netloc}"] if url else None
+                task_scope = scope_for_new_task(target_domain, declared)
+            except TaskScopeError as exc:
+                raise BrowserPolicyError(f"browser_task_scope_invalid:{exc.code}") from exc
             task_id = str(inputs.get("task_id") or workflow_id or f"btask_{uuid.uuid4().hex[:16]}")
             await self._ensure_profile_registered(profile_alias)
             task = BrowserTask(
@@ -1022,7 +1035,8 @@ class BrowserOrchestrationEngine:
                 strategy=BrowserStrategy.HARNESS,
                 autonomy_tier=AutonomyTier.L1_HARNESS_DETERMINISTIC,
                 action_class=ActionClass.A2,
-                target_domain=target_domain or "example.com",
+                target_domain=target_domain,
+                scope=task_scope,
                 goal=str(inputs.get("goal") or f"deterministic {operation}"),
                 mutating=False,
                 started_at_ms=int(time.time() * 1000),
@@ -1036,7 +1050,22 @@ class BrowserOrchestrationEngine:
                     if operation in {"navigate", "execute"}:
                         nav = await adapter.navigate(task, url)
                         info = await adapter.page_info(task)
-                        return {"ok": True, "navigate": nav, "page_info": info, "contains_secrets": False}
+                        # Independently read the guarded page after navigation. Project
+                        # only observed fields; a transport success alone is not evidence.
+                        actual_url = str(info.get("url") or "")
+                        if not actual_url or url_scope_violation(task_scope, actual_url):
+                            raise BrowserPolicyError("browser_harness_readback_outside_scope")
+                        extraction = info.get("extraction") or {}
+                        visible = extraction.get("visible_text") if isinstance(extraction, dict) else None
+                        elements = info.get("elements")
+                        result = {"ok": True, "navigate": nav, "page_info": info,
+                                  "final_url": actual_url, "title": info.get("title"),
+                                  "contains_secrets": False}
+                        if isinstance(visible, str) and visible.strip():
+                            result["content_digest"] = "sha256:" + hashlib.sha256(visible.encode()).hexdigest()
+                        if isinstance(elements, list):
+                            result["controls"] = elements
+                        return result
                     if operation == "page_info":
                         return await adapter.page_info(task)
                     if operation == "screenshot":
@@ -1267,6 +1296,8 @@ class BrowserOrchestrationEngine:
                 started = time.monotonic()
                 op = "handover_status" if (resume and cid == "owner_persistent_browser" and step.operation == "navigate") else step.operation
                 inputs = {**step.inputs, "task_id": wf.workflow_id}
+                if idx and not wf.interpreted.mutating and cid in {"browser_harness", "playwright_deterministic"} and op in {"semantic_observe", "dynamic_render"}:
+                    op = "navigate"
                 try:
                     output = await asyncio.wait_for(
                         self.invoke_capability(cid, operation=op, inputs=inputs, workflow_id=wf.workflow_id),
@@ -1282,6 +1313,7 @@ class BrowserOrchestrationEngine:
                             "reason": last_error[0] if last_error else "fallback",
                         })
                         step.capability_id = cid
+                        step.operation = op
                         wf.modifications.append({
                             "at_ms": int(time.time() * 1000),
                             "reason": f"fallback_recovery:{step.step_id}->{cid}",
@@ -1363,6 +1395,11 @@ class BrowserOrchestrationEngine:
             checks["requested_title_present"] = has_field(("title", "page_title"))
         if re.search(r"\b(?:heading|headings|h1)\b", objective):
             checks["requested_heading_present"] = has_field(("heading", "headings", "h1"))
+        if re.search(r"\b(?:inspect|identify|list|find)\s+(?:its\s+|the\s+)?controls\b", objective):
+            checks["requested_controls_observed"] = any(
+                isinstance(s.output.get("controls"), list) and bool(s.output["controls"])
+                for s in ran_steps
+            )
         verified = all(checks.values())
         return {
             "verified": verified,
@@ -1397,7 +1434,7 @@ class BrowserOrchestrationEngine:
                         "endpoint_count", "endpoints", "visited_count", "discovered_count",
                         "captcha_detected", "captcha_signals", "auth_wall_detected",
                         "auth_signals", "forms", "human_intervention", "injection_assessment",
-                        "needs_dynamic_render", "evidence_ref",
+                        "needs_dynamic_render", "evidence_ref", "headings",
                     }
                 }
         outstanding: list[str] = []

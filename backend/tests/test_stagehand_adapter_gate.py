@@ -43,7 +43,7 @@ class _Recorder:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.paths.append(request.url.path)
         if request.url.path.endswith("/health"):
-            return httpx.Response(200, json={"ok": True})
+            return httpx.Response(200, json={"ok": True, "runtime_version": "4.1.0"})
         return httpx.Response(200, json={"controls": [], "extraction": {}})
 
 
@@ -164,7 +164,7 @@ async def test_canonical_gate_is_placement_with_live_health_and_production_gates
     with pytest.raises(BrowserAdapterError) as exc:
         await stagehand.observe(task, "look")
     assert exc.value.detail == "PRODUCTION_GATES_NOT_GREEN:D:signed_ingress"
-    assert seen["health"] == {"ok": True}  # the live worker /health was read
+    assert seen["health"] == {"ok": True, "runtime_version": "4.1.0"}  # the live worker /health was read
     assert recorder.paths == ["/health"]
 
     monkeypatch.setattr(production_gates, "evaluate_production_gates", lambda: {

@@ -141,7 +141,7 @@ class BrowserTaskInterpreter:
         crawl_sig = bool(re.search(r"\b(crawl|multi-page|multipage|sitemap|all pages|across pages|spider)\b", lowered))
         recon_sig = bool(re.search(r"\b(endpoint|endpoints|discover paths|recon|surface|routes|api routes|katana)\b", lowered))
         js_sig = bool(re.search(r"\b(javascript|spa|react|angular|vue|render|dynamic|hydration|client-side)\b", lowered))
-        semantic_sig = bool(re.search(r"\b(unfamiliar|semantic|stagehand|interpret interface|figure out|explore navigation)\b", lowered))
+        semantic_sig = bool(re.search(r"\b(unfamiliar|semantic|stagehand|interpret interface|figure out|explore navigation|inspect (?:its |the )?controls|identify (?:its |the )?controls|list (?:its |the )?controls)\b", lowered))
         interact_sig = bool(re.search(r"\b(click|fill|submit|type|press|scroll|form|button|wizard|select)\b", lowered))
         upload_sig = bool(re.search(r"\b(upload|attach file|file chooser)\b", lowered))
         download_sig = bool(re.search(r"\b(download|export pdf|export csv|save file)\b", lowered))

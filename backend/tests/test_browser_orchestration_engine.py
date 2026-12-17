@@ -267,3 +267,42 @@ async def test_requested_structured_evidence(tmp_path, monkeypatch, heading):
         assert any(m["reason"] == "recover_missing_requested_fields" for m in wf.modifications)
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_direct_harness_navigation_carries_canonical_readonly_scope(tmp_path, monkeypatch):
+    from van_gateway.browser.task_scope import url_scope_violation
+    monkeypatch.setenv("VAN_BROWSER_ENABLED", "1")
+    get_settings.cache_clear()
+    try:
+        api = _make_api_with_mocks(await make_store(tmp_path))
+        class Harness:
+            enabled = configured = True
+            async def navigate(self, task, url):
+                assert task.mutating is False
+                assert url_scope_violation(task.scope, url) is None
+                assert url_scope_violation(task.scope, "https://unrelated.example.org/") is not None
+                return {"url": url}
+            async def page_info(self, task):
+                return {"url": "https://example.com:8443/", "title": "Fixture",
+                        "extraction": {"visible_text": "Fixture content"},
+                        "elements": [{"role": "link", "name": "Home"}]}
+        api.orchestrator.harness = Harness()
+        result = await api.orchestrator.invoke_capability(
+            "browser_harness", operation="navigate",
+            inputs={"url": "https://example.com:8443/", "target_domain": "example.com"})
+        assert result["page_info"]["title"] == "Fixture"
+        assert result["final_url"] == "https://example.com:8443/"
+        assert result["content_digest"].startswith("sha256:")
+        assert result["controls"][0]["name"] == "Home"
+        interpreted = api.orchestrator.interpret("Inspect its controls", urls=["https://example.com:8443/"])
+        assert interpreted.semantic_navigation_required
+        wf = await api.orchestrator.plan_workflow(
+            "Inspect its controls", urls=["https://example.com:8443/"],
+            explicit_steps=[{"step_id":"inspect", "capability_id":"browser_harness",
+                             "operation":"navigate", "inputs":{"url":"https://example.com:8443/"}}])
+        done = await api.orchestrator.execute_workflow(wf.workflow_id)
+        assert done.status is WorkflowStatus.VERIFIED
+        assert done.verification["checks"]["requested_controls_observed"] is True
+    finally:
+        get_settings.cache_clear()
