@@ -310,7 +310,9 @@ owner_decisions_20260929:
       deploy/van-trading-core/browser/** is historical packaging, not the final production
       placement. Migration to van-browser-core is owned by the placement unit (M).
     temporary_provisioning_on_van_trading_core: forbidden
-    zone_status: UNPROVISIONED
+    zone_status: AVAILABLE
+    zone_qualification_evidence: evidence/van-browser-core/qualify/oracle-admin-20261217T071950Z.json
+    zone_qualification_sha256: ff692266a39b19530385a1bdc271f301e5757f472614a827af9dc4054b65b29d
     when_zone_unavailable: PRODUCTION_DISABLED
     stagehand_production_state: PRODUCTION_DISABLED
     unaffected_when_disabled: >-

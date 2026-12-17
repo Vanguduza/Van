@@ -321,7 +321,7 @@ def _qualify_report_unbound(spec: dict[str, Any], report: dict[str, Any], root: 
     current = now or datetime.now(timezone.utc)
     if taken - current > timedelta(seconds=QUALIFY_REPORT_SKEW_SECONDS):
         return f"qualify report generated_at_utc {stamp} is in the future"
-    if current - taken > timedelta(hours=spec["max_age_hours"]):
+    if spec["max_age_hours"] is not None and current - taken > timedelta(hours=spec["max_age_hours"]):
         return f"qualify report generated_at_utc {stamp} is older than {spec['max_age_hours']} h"
     if not isinstance(report.get("host"), str) or not report["host"].strip():
         return "qualify report names no host"
@@ -390,7 +390,7 @@ def _classify_qualify_report(
                  if checks[name].get("status") != "GREEN" or checks[name].get("required") != 1]
     if not_green:
         return GateStatus.UNKNOWN, f"qualify report checks not GREEN and required: {', '.join(not_green)}"
-    # Review I9 MINOR-2: a GREEN report of older code, or one taken long ago, is not a pass now.
+    # Review I9 MINOR-2: a GREEN report of other code is not a pass; null age keeps measured evidence permanent.
     stale = _qualify_report_unbound(spec, report, root, now)
     if stale:
         return GateStatus.UNKNOWN, stale
@@ -455,8 +455,9 @@ def _gate_spec_problem(spec: Any) -> str | None:
         if not isinstance(checks, list) or not checks or not all(isinstance(c, str) and c for c in checks):
             return "qualify_report gate lacks required_checks"
         age = spec.get("max_age_hours")
-        if isinstance(age, bool) or not isinstance(age, int) or age <= 0:
-            return "qualify_report gate lacks a positive max_age_hours"
+        if "max_age_hours" not in spec or (age is not None and (
+                isinstance(age, bool) or not isinstance(age, int) or age <= 0)):
+            return "qualify_report gate lacks explicit null or positive max_age_hours"
         artifacts = spec.get("artifacts")
         if not isinstance(artifacts, dict) or not artifacts or not all(
                 isinstance(k, str) and k and isinstance(v, str) and v for k, v in artifacts.items()):

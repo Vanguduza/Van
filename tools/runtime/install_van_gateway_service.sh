@@ -109,6 +109,11 @@ for artifact in \
   deploy/van-browser-core/firewall/van-browser-core.nft; do
   install -D -m 0644 "$ROOT/$artifact" "$STAGE/$artifact"
 done
+# Stage only browser-core qualification JSON receipts (never credentials).
+for report in "$ROOT"/evidence/van-browser-core/qualify/*.json; do
+  [[ -f "$report" && ! -L "$report" ]] || continue
+  install -D -m 0644 "$report" "$STAGE/evidence/van-browser-core/qualify/${report##*/}"
+done
 # `van_gateway.trading.accounts` puts <runtime>/trading on sys.path and imports `commander`
 # from it. Without this copy the gateway crashes at startup; runtimes that worked had it
 # placed by hand. The trading test suite is not runtime code.
@@ -128,7 +133,7 @@ sha = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=Tru
 dirty = bool(subprocess.check_output(["git", "-C", root, "status", "--porcelain", "--untracked-files=all"], text=True))
 stage = Path(os.environ["VAN_SOURCE_STAGE"])
 runtime_hashes = {str(path.relative_to(stage)): hashlib.sha256(path.read_bytes()).hexdigest()
-                  for directory in ("backend", "registries", "trading", "services", "config", "docs", "tools", "deploy") for path in (stage / directory).rglob("*")
+                  for directory in ("backend", "registries", "trading", "services", "config", "docs", "tools", "deploy", "evidence") for path in (stage / directory).rglob("*")
                   if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"}
 config = Path(os.environ.get("VAN_CONFIG_ROOT", str(Path.home() / ".config/van")))
 configuration = {name: hashlib.sha256((config / name).read_bytes()).hexdigest()

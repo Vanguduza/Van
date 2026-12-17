@@ -50,4 +50,24 @@ def test_browser_core_reference_staging():
         result = subprocess.run(["bash", "-eu", "-c", block], env=env, capture_output=True)
         assert result.returncode != 0
         assert paths[-1].encode() in result.stderr
-    assert '"docs", "tools", "deploy")' in text
+    assert '"docs", "tools", "deploy", "evidence")' in text
+
+
+def test_browser_core_qualification_receipt_staging(tmp_path):
+    import os
+    import subprocess
+    text = INSTALLER.read_text()
+    start = text.index("# Stage only browser-core qualification JSON receipts")
+    end = text.index("\ndone\n", start) + len("\ndone\n")
+    root, stage = tmp_path / "root", tmp_path / "stage"
+    directory = root / "evidence/van-browser-core/qualify"
+    directory.mkdir(parents=True)
+    report = directory / "receipt.json"
+    report.write_text('{"fails":0}\n')
+    (directory / "unrelated.txt").write_text("not a report")
+    (directory / "link.json").symlink_to(report)
+    subprocess.run(["bash", "-eu", "-c", text[start:end]], check=True,
+                   env={"PATH": os.defpath, "ROOT": str(root), "STAGE": str(stage)})
+    copied = stage / "evidence/van-browser-core/qualify"
+    assert [p.name for p in copied.iterdir()] == ["receipt.json"]
+    assert (copied / "receipt.json").read_bytes() == report.read_bytes()

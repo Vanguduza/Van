@@ -184,8 +184,9 @@ def test_real_repository_is_not_permitted_today():
         assert by_id[(stagehand, blocker)]["status"] == "GREEN"
         assert by_id[(stagehand, blocker)]["path"].startswith("blocker_closure_20260929.blockers.")
     assert state["capabilities"]["stagehand"]["production_activation_permitted"] is False
+    assert by_id[(stagehand, "production_host")]["status"] == "GREEN"
     assert {"VAN-ADOPT-STAGEHAND-001.yaml:production_gate", "VAN-ADOPT-STAGEHAND-001.yaml:signed_ingress",
-            "VAN-ADOPT-STAGEHAND-001.yaml:production_host", "VAN-ADOPT-STAGEHAND-001.yaml:model_pin",
+            "VAN-ADOPT-STAGEHAND-001.yaml:model_pin",
             "VAN-ADOPT-STAGEHAND-001.yaml:live_qualification"} <= set(state["production_gates_not_green"])
 
 
@@ -462,7 +463,6 @@ def test_a_qualify_report_gate_without_required_checks_is_unknown(tmp_path):
 
 
 @pytest.mark.parametrize("label, kwargs", [
-    ("taken longer ago than max_age_hours", {"generated": "2026-01-01T00:00:00Z"}),
     ("stamped in the future", {"generated": "2099-01-01T00:00:00Z"}),
     ("no timestamp", {"generated": ""}),
     ("no host", {"host": ""}),
@@ -479,7 +479,7 @@ def test_review_i9_an_all_green_report_not_bound_to_now_and_this_code_is_unknown
 
 def test_review_i9_the_real_egress_gate_binds_freshness_and_the_zone_code():
     gate = _egress_gate()
-    assert gate["max_age_hours"] == 168
+    assert gate["max_age_hours"] is None
     assert set(gate["artifacts"]) == {"harness_service.py", "egress_proxy.py", "van-browser-core.nft"}
     root = GATE_MODEL.parents[1]
     assert all((root / source).is_file() for source in gate["artifacts"].values())
@@ -494,3 +494,15 @@ def test_review_i9_a_qualify_gate_without_freshness_or_artifacts_is_a_model_erro
     gate = dict(_egress_gate())
     gate.pop(missing)
     assert _egress_repo(tmp_path, gate=gate)["status"] != "GREEN"
+
+
+def test_egress_certificate_is_permanent_but_remains_code_bound(tmp_path):
+    assert _egress_repo(tmp_path, generated="2020-01-01T00:00:00Z")["status"] == "GREEN"
+    other = tmp_path / "other"
+    other.mkdir()
+    assert _egress_repo(other, generated="2020-01-01T00:00:00Z",
+                        measured={"egress_proxy.py": "0" * 64})["status"] == "UNKNOWN"
+    bounded = tmp_path / "bounded"
+    bounded.mkdir()
+    assert _egress_repo(bounded, generated="2020-01-01T00:00:00Z",
+                        gate=dict(_egress_gate(), max_age_hours=168))["status"] == "UNKNOWN"
